@@ -17,7 +17,7 @@ Este proyecto:
 **SIP-to-AI** — transmite audio RTP desde **FreeSWITCH / OpenSIPS / Asterisk** directamente a **modelos de voz en tiempo real de extremo a extremo**:
 - ✅ **OpenAI Realtime API** (`gpt-realtime-2.1`)
 - ✅ **Deepgram Voice Agent**
-- ✅ **Gemini Live** (`gemini-3.8-live`)
+- ✅ **Gemini Live** (`gemini-4-live`)
 - ✅ **xAI Grok Voice** (grok-voice-3.0)
 
 Puente de paso simple: **SIP (G.711 μ-law @ 8kHz)** ↔ **modelos de voz de IA**. OpenAI, Deepgram y Grok son compatibles con G.711 nativo; Gemini requiere remuestreo PCM16 (8kHz ↔ 16kHz/24kHz).
@@ -285,11 +285,11 @@ Establece `AI_VENDOR=gemini` en `.env`:
 AI_VENDOR=gemini
 GEMINI_API_KEY=your-key-here
 AGENT_PROMPT_FILE=agent_prompt.yaml
-GEMINI_MODEL=gemini-3.8-live
+GEMINI_MODEL=gemini-4-live
 GEMINI_VOICE=Puck
 ```
 
-Modelos compatibles (funciona cualquier modelo de la API Live): `gemini-3.8-live` (predeterminado); previews heredadas `gemini-3.1-flash-live-preview`, `gemini-2.5-flash-native-audio-preview-12-2025`.
+Modelos compatibles (funciona cualquier modelo de la API Live): `gemini-4-live` (predeterminado); heredados `gemini-3.8-live`; previews heredadas `gemini-3.1-flash-live-preview`, `gemini-2.5-flash-native-audio-preview-12-2025`.
 
 Voces disponibles: `Puck`, `Charon`, `Kore`, `Fenrir`, `Aoede`
 
