@@ -1,6 +1,6 @@
 """Gemini Live API adapter.
 
-Bidirectional audio streaming with Google's Gemini Live models (default: gemini-3.8-live):
+Bidirectional audio streaming with Google's Gemini Live models (default: gemini-4-live):
 
 1. WebSocket connection to Gemini Live API
 2. Session configuration with voice settings
@@ -75,7 +75,7 @@ class GeminiLiveClient(AiDuplexBase):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gemini-3.8-live",
+        model: str = "gemini-4-live",
         voice: str = "Puck",
         instructions: str = "You are a helpful assistant.",
         greeting: Optional[str] = None,

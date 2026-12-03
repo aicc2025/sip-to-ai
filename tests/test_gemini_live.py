@@ -81,9 +81,10 @@ class TestGeminiSetup:
         await client._send_setup()
 
         setup = json.loads(ws.sent[0])["setup"]
-        assert setup["model"] == "models/gemini-3.8-live"
+        assert setup["model"] == "models/gemini-4-live"
         assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
         voice = setup["generationConfig"]["speechConfig"]["voiceConfig"]
         assert voice["prebuiltVoiceConfig"]["voiceName"] == "Puck"
-        # thinkingConfig is unsupported by gemini-3.8-live; must not be sent
+        # thinkingConfig is intentionally omitted (omitting it = fast default mode on
+        # gemini-4-live; gemini-3.8-live rejected it)
         assert "thinkingConfig" not in setup["generationConfig"]
