@@ -50,6 +50,7 @@ import base64
 import json
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.ai.duplex_base import AiEvent, AiEventType, describe_error
@@ -148,6 +149,22 @@ class OpenAIRealtimeClient(WebSocketDuplexClient):
         self._downlink_pcm24k_pending = b""
         # Greeting is first sent out-of-band; set while a fallback is still possible
         self._greeting_out_of_band_pending = False
+
+        self._event_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
+            "session.created": self._handle_session_created,
+            "session.updated": self._handle_session_updated,
+            "input_audio_buffer.speech_started": self._handle_speech_started,
+            "input_audio_buffer.speech_stopped": self._handle_speech_stopped,
+            "conversation.item.input_audio_transcription.delta": self._handle_user_transcript_delta,
+            "conversation.item.input_audio_transcription.completed": self._handle_user_transcript_completed,
+            "response.output_audio_transcript.delta": self._handle_ai_transcript_delta,
+            "response.audio_transcript.delta": self._handle_ai_transcript_delta,
+            "response.output_audio_transcript.done": self._handle_ai_transcript_done,
+            "response.audio_transcript.done": self._handle_ai_transcript_done,
+            "response.output_audio.delta": self._handle_audio_delta,
+            "response.created": self._handle_response_created,
+            "error": self._handle_error,
+        }
 
     async def connect(self) -> None:
         """Connect to OpenAI Realtime API."""
@@ -373,132 +390,109 @@ class OpenAIRealtimeClient(WebSocketDuplexClient):
         return resample_pcm16(data[:usable], self._openai_sample_rate, self._sip_sample_rate)
 
     async def _process_message(self, data: dict[str, Any]) -> None:
-        """Process WebSocket message.
+        """Process a single OpenAI WebSocket message.
 
         Args:
             data: Message data
         """
         msg_type = data.get("type")
         self._logger.debug(f"Received OpenAI event: {msg_type}")
-
-        if msg_type == "session.created":
-            # Signal that session is created
-            self._session_created_event.set()
-
-            self._emit_event(AiEvent(type=AiEventType.CONNECTED, data=data.get("session"), timestamp=time.time()))
-
-        elif msg_type == "session.updated":
-            session_data = data.get("session", {})
-            # Log transcription config (GA: session.audio.input.transcription;
-            # beta: session.input_audio_transcription)
-            audio_input = (session_data.get("audio") or {}).get("input") or {}
-            if "transcription" in audio_input:
-                transcription = audio_input.get("transcription")
-            else:
-                transcription = session_data.get("input_audio_transcription")
-            self._logger.info(f"Session updated - input transcription: {transcription}")
-
-            # Signal that session.updated received (for connect() to proceed)
-            self._session_updated_event.set()
-
-            self._emit_event(AiEvent(type=AiEventType.SESSION_UPDATED, data=session_data, timestamp=time.time()))
-
-        elif msg_type == "input_audio_buffer.speech_started":
-            # User started speaking - this is our barge-in signal
-            self._emit_event(
-                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_started"}, timestamp=time.time())
-            )
-
-        elif msg_type == "input_audio_buffer.speech_stopped":
-            self._emit_event(
-                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_stopped"}, timestamp=time.time())
-            )
-
-        elif msg_type == "conversation.item.input_audio_transcription.delta":
-            # Incremental transcription results
-            delta_text = data.get("delta")
-            self._logger.info(f"🎤 Transcription delta: {delta_text}")
-            self._emit_event(
-                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"text": delta_text}, timestamp=time.time())
-            )
-
-        elif msg_type == "conversation.item.input_audio_transcription.completed":
-            # Final transcription result
-            transcript = data.get("transcript")
-            self._logger.info(f"✅ Transcription completed: {transcript}")
-            self._emit_event(
-                AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"text": transcript}, timestamp=time.time())
-            )
-
-        elif msg_type in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
-            # AI response transcript (what the AI is saying). GA servers send
-            # response.output_audio_transcript.*; beta servers response.audio_transcript.*
-            delta_text = data.get("delta")
-            self._logger.info(f"🤖 AI transcript delta: {delta_text}")
-
-        elif msg_type in ("response.output_audio_transcript.done", "response.audio_transcript.done"):
-            # AI response transcript completed
-            transcript = data.get("transcript")
-            self._logger.info(f"✅ AI transcript done: {transcript}")
-
-        elif msg_type == "response.output_audio.delta":
-            # Audio chunk from AI (base64 G.711 μ-law @ 8kHz or PCM16 @ 24kHz)
-            audio_base64 = data.get("delta")
-            if audio_base64:
-                # Decode base64 to get audio bytes
-                audio_bytes = base64.b64decode(audio_base64)
-
-                # Convert to PCM16 @ 8kHz for the SIP side
-                pcm16_8k = self._convert_downlink_audio(audio_bytes)
-                if not pcm16_8k:
-                    return
-
-                # Log chunk sizes
-                chunk_size_in = len(audio_bytes)
-                chunk_size_pcm16 = len(pcm16_8k)
-                duration_ms = (chunk_size_pcm16 / 2 / self._sip_sample_rate) * 1000
-
-                self._queue_audio(pcm16_8k)
-                self._audio_chunks_received += 1
-
-                if self._audio_chunks_received % 10 == 0:
-                    self._logger.info(
-                        f"📢 Received {self._audio_chunks_received} audio chunks ({self._audio_format})",
-                        input_bytes=f"{chunk_size_in}B",
-                        pcm16_8k=f"{chunk_size_pcm16}B",
-                        duration=f"{duration_ms:.1f}ms",
-                    )
-                elif self._audio_chunks_received <= 5:
-                    self._logger.info(
-                        f"📢 Chunk #{self._audio_chunks_received} ({self._audio_format})",
-                        input_bytes=f"{chunk_size_in}B",
-                        pcm16_8k=f"{chunk_size_pcm16}B",
-                        duration=f"{duration_ms:.1f}ms",
-                    )
-
-        elif msg_type == "response.created":
-            # The greeting was accepted (or another response started): no fallback needed
-            self._greeting_out_of_band_pending = False
-
-        elif msg_type == "error":
-            err = data.get("error", {}) or {}
-            if self._greeting_out_of_band_pending and err.get("param") == "response.conversation":
-                # Gateway rejects out-of-band responses; resend the greeting in-conversation
-                self._logger.warning(
-                    "Out-of-band greeting rejected, resending in conversation", error=err.get("message")
-                )
-                await self._send_greeting(out_of_band=False)
-                return
-            err_message = self._format_error_message(err)
-            # Surface to connect() so it fails fast instead of timing out
-            if not self._session_updated_event.is_set():
-                self._connect_error = err_message
-            self._emit_event(AiEvent(type=AiEventType.ERROR, error=err_message, timestamp=time.time()))
-            self._logger.error("OpenAI error", error=err)
-
-        else:
-            # Log unhandled events for debugging
+        handler = self._event_handlers.get(msg_type) if isinstance(msg_type, str) else None
+        if handler is None:
             self._logger.debug(f"Unhandled event: {msg_type}", data=data)
+            return
+        await handler(data)
+
+    async def _handle_session_created(self, data: dict[str, Any]) -> None:
+        self._session_created_event.set()
+        self._emit_event(AiEvent(type=AiEventType.CONNECTED, data=data.get("session"), timestamp=time.time()))
+
+    async def _handle_session_updated(self, data: dict[str, Any]) -> None:
+        session_data = data.get("session", {})
+        # Log transcription config (GA: session.audio.input.transcription;
+        # beta: session.input_audio_transcription)
+        audio_input = (session_data.get("audio") or {}).get("input") or {}
+        if "transcription" in audio_input:
+            transcription = audio_input.get("transcription")
+        else:
+            transcription = session_data.get("input_audio_transcription")
+        self._logger.info(f"Session updated - input transcription: {transcription}")
+        self._session_updated_event.set()
+        self._emit_event(AiEvent(type=AiEventType.SESSION_UPDATED, data=session_data, timestamp=time.time()))
+
+    async def _handle_speech_started(self, data: dict[str, Any]) -> None:
+        self._emit_event(
+            AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_started"}, timestamp=time.time())
+        )
+
+    async def _handle_speech_stopped(self, data: dict[str, Any]) -> None:
+        self._emit_event(
+            AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_stopped"}, timestamp=time.time())
+        )
+
+    async def _handle_user_transcript_delta(self, data: dict[str, Any]) -> None:
+        delta_text = data.get("delta")
+        self._logger.info(f"🎤 Transcription delta: {delta_text}")
+        self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"text": delta_text}, timestamp=time.time()))
+
+    async def _handle_user_transcript_completed(self, data: dict[str, Any]) -> None:
+        transcript = data.get("transcript")
+        self._logger.info(f"✅ Transcription completed: {transcript}")
+        self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"text": transcript}, timestamp=time.time()))
+
+    async def _handle_ai_transcript_delta(self, data: dict[str, Any]) -> None:
+        # GA servers use response.output_audio_transcript.*; beta servers response.audio_transcript.*
+        self._logger.info(f"🤖 AI transcript delta: {data.get('delta')}")
+
+    async def _handle_ai_transcript_done(self, data: dict[str, Any]) -> None:
+        self._logger.info(f"✅ AI transcript done: {data.get('transcript')}")
+
+    async def _handle_audio_delta(self, data: dict[str, Any]) -> None:
+        audio_base64 = data.get("delta")
+        if not audio_base64:
+            return
+        audio_bytes = base64.b64decode(audio_base64)
+        pcm16_8k = self._convert_downlink_audio(audio_bytes)
+        if not pcm16_8k:
+            return
+
+        chunk_size_in = len(audio_bytes)
+        chunk_size_pcm16 = len(pcm16_8k)
+        duration_ms = (chunk_size_pcm16 / 2 / self._sip_sample_rate) * 1000
+        self._queue_audio(pcm16_8k)
+        self._audio_chunks_received += 1
+
+        if self._audio_chunks_received % 10 == 0:
+            self._logger.info(
+                f"📢 Received {self._audio_chunks_received} audio chunks ({self._audio_format})",
+                input_bytes=f"{chunk_size_in}B",
+                pcm16_8k=f"{chunk_size_pcm16}B",
+                duration=f"{duration_ms:.1f}ms",
+            )
+        elif self._audio_chunks_received <= 5:
+            self._logger.info(
+                f"📢 Chunk #{self._audio_chunks_received} ({self._audio_format})",
+                input_bytes=f"{chunk_size_in}B",
+                pcm16_8k=f"{chunk_size_pcm16}B",
+                duration=f"{duration_ms:.1f}ms",
+            )
+
+    async def _handle_response_created(self, data: dict[str, Any]) -> None:
+        # The greeting was accepted (or another response started): no fallback needed
+        self._greeting_out_of_band_pending = False
+
+    async def _handle_error(self, data: dict[str, Any]) -> None:
+        err = data.get("error", {}) or {}
+        if self._greeting_out_of_band_pending and err.get("param") == "response.conversation":
+            self._logger.warning("Out-of-band greeting rejected, resending in conversation", error=err.get("message"))
+            await self._send_greeting(out_of_band=False)
+            return
+        err_message = self._format_error_message(err)
+        # Surface to connect() so it fails fast instead of timing out
+        if not self._session_updated_event.is_set():
+            self._connect_error = err_message
+        self._emit_event(AiEvent(type=AiEventType.ERROR, error=err_message, timestamp=time.time()))
+        self._logger.error("OpenAI error", error=err)
 
     def _format_error_message(self, err: dict[str, Any]) -> str:
         """Return a useful error string without logging credentials."""

@@ -123,11 +123,7 @@ class WebSocketDuplexClient(AiDuplexBase, ABC):
     async def receive_chunks(self) -> AsyncIterator[bytes]:
         """Iterate over received PCM16 @ 8 kHz audio chunks."""
         while self._connected:
-            try:
-                chunk = await self._audio_queue.get()
-            except Exception as e:
-                self._logger.error("Audio stream error", error=str(e))
-                break
+            chunk = await self._audio_queue.get()
             if chunk == b"":
                 if not self._connected:
                     break
@@ -138,11 +134,7 @@ class WebSocketDuplexClient(AiDuplexBase, ABC):
     async def events(self) -> AsyncIterator[AiEvent]:
         """Iterate over AI events."""
         while self._connected:
-            try:
-                event = await self._event_queue.get()
-            except Exception as e:
-                self._logger.error("Event stream error", error=str(e))
-                break
+            event = await self._event_queue.get()
             yield event
 
     async def update_session(self, config: dict[str, Any]) -> None:

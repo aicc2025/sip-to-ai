@@ -18,6 +18,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.ai.duplex_base import AiEvent, AiEventType, describe_error
@@ -68,6 +69,21 @@ class GrokVoiceClient(WebSocketDuplexClient):
         self._audio_frames_sent = 0
         self._audio_chunks_received = 0
 
+        self._event_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
+            "session.created": self._handle_session_created,
+            "conversation.created": self._handle_session_created,
+            "ping": self._handle_ping,
+            "session.updated": self._handle_session_updated,
+            "input_audio_buffer.speech_started": self._handle_speech_started,
+            "input_audio_buffer.speech_stopped": self._handle_speech_stopped,
+            "conversation.item.input_audio_transcription.completed": self._handle_transcript_completed,
+            "response.output_audio.delta": self._handle_audio_delta,
+            "response.output_audio_transcript.delta": self._handle_ai_transcript,
+            "response.output_audio_transcript.done": self._handle_ai_transcript,
+            "response.done": self._handle_response_done,
+            "error": self._handle_error,
+        }
+
     async def send_pcm16_8k(self, frame_20ms: bytes) -> None:
         """Send PCM16 @ 8kHz audio frame to Grok.
 
@@ -98,99 +114,91 @@ class GrokVoiceClient(WebSocketDuplexClient):
         """Dispatch a single Grok server event."""
         msg_type = data.get("type")
         self._logger.debug("Received Grok event", msg_type=msg_type)
-
-        if msg_type in ("session.created", "conversation.created"):
-            # xAI's live realtime API emits "conversation.created" as the
-            # connection-ready signal. The doc summary listed "session.created"
-            # too, but the live server only sends "conversation.created" in
-            # current versions. Accept either as the ready signal so we tolerate
-            # future protocol updates without a code change.
-            self._session_created_event.set()
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.CONNECTED,
-                    data=data.get("session") or data.get("conversation"),
-                    timestamp=time.time(),
-                )
-            )
-
-        elif msg_type == "ping":
-            # Application-level keepalive from xAI server; no response needed.
-            self._logger.debug("Grok ping")
-
-        elif msg_type == "session.updated":
-            self._session_updated_event.set()
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.SESSION_UPDATED,
-                    data=data.get("session", {}),
-                    timestamp=time.time(),
-                )
-            )
-
-        elif msg_type == "input_audio_buffer.speech_started":
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "speech_started"},
-                    timestamp=time.time(),
-                )
-            )
-
-        elif msg_type == "input_audio_buffer.speech_stopped":
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "speech_stopped"},
-                    timestamp=time.time(),
-                )
-            )
-
-        elif msg_type == "conversation.item.input_audio_transcription.completed":
-            transcript = data.get("transcript")
-            self._logger.info("✅ User transcript", text=transcript)
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_FINAL,
-                    data={"text": transcript},
-                    timestamp=time.time(),
-                )
-            )
-
-        elif msg_type == "response.output_audio.delta":
-            audio_b64 = data.get("delta")
-            if audio_b64:
-                ulaw = base64.b64decode(audio_b64)
-                pcm16 = Codec.ulaw_to_pcm16(ulaw)
-                self._queue_audio(pcm16)
-                self._audio_chunks_received += 1
-                if self._audio_chunks_received % 10 == 0:
-                    self._logger.info(
-                        "📢 Received audio chunks",
-                        chunks=self._audio_chunks_received,
-                        ulaw_bytes=len(ulaw),
-                        pcm16_bytes=len(pcm16),
-                    )
-
-        elif msg_type in ("response.output_audio_transcript.delta", "response.output_audio_transcript.done"):
-            self._logger.info("🤖 AI transcript", **{k: data.get(k) for k in ("delta", "transcript") if k in data})
-
-        elif msg_type == "response.done":
-            self._logger.debug("Grok response.done")
-
-        elif msg_type == "error":
-            err = data.get("error", {})
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.ERROR,
-                    error=err.get("message"),
-                    timestamp=time.time(),
-                )
-            )
-            self._logger.error("Grok error", error=err)
-
-        else:
+        handler = self._event_handlers.get(msg_type) if isinstance(msg_type, str) else None
+        if handler is None:
             self._logger.debug("Unhandled Grok event", msg_type=msg_type, data=data)
+            return
+        await handler(data)
+
+    async def _handle_session_created(self, data: dict[str, Any]) -> None:
+        # xAI's live realtime API emits conversation.created as the ready signal;
+        # accept session.created too so future protocol updates need no change.
+        self._session_created_event.set()
+        self._emit_event(
+            AiEvent(
+                type=AiEventType.CONNECTED,
+                data=data.get("session") or data.get("conversation"),
+                timestamp=time.time(),
+            )
+        )
+
+    async def _handle_ping(self, data: dict[str, Any]) -> None:
+        # Application-level keepalive from xAI server; no response needed.
+        self._logger.debug("Grok ping")
+
+    async def _handle_session_updated(self, data: dict[str, Any]) -> None:
+        self._session_updated_event.set()
+        self._emit_event(
+            AiEvent(
+                type=AiEventType.SESSION_UPDATED,
+                data=data.get("session", {}),
+                timestamp=time.time(),
+            )
+        )
+
+    async def _handle_speech_started(self, data: dict[str, Any]) -> None:
+        self._emit_event(
+            AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_started"}, timestamp=time.time())
+        )
+
+    async def _handle_speech_stopped(self, data: dict[str, Any]) -> None:
+        self._emit_event(
+            AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_stopped"}, timestamp=time.time())
+        )
+
+    async def _handle_transcript_completed(self, data: dict[str, Any]) -> None:
+        transcript = data.get("transcript")
+        self._logger.info("✅ User transcript", text=transcript)
+        self._emit_event(
+            AiEvent(
+                type=AiEventType.TRANSCRIPT_FINAL,
+                data={"text": transcript},
+                timestamp=time.time(),
+            )
+        )
+
+    async def _handle_audio_delta(self, data: dict[str, Any]) -> None:
+        audio_b64 = data.get("delta")
+        if not audio_b64:
+            return
+        ulaw = base64.b64decode(audio_b64)
+        pcm16 = Codec.ulaw_to_pcm16(ulaw)
+        self._queue_audio(pcm16)
+        self._audio_chunks_received += 1
+        if self._audio_chunks_received % 10 == 0:
+            self._logger.info(
+                "📢 Received audio chunks",
+                chunks=self._audio_chunks_received,
+                ulaw_bytes=len(ulaw),
+                pcm16_bytes=len(pcm16),
+            )
+
+    async def _handle_ai_transcript(self, data: dict[str, Any]) -> None:
+        self._logger.info("🤖 AI transcript", **{k: data.get(k) for k in ("delta", "transcript") if k in data})
+
+    async def _handle_response_done(self, data: dict[str, Any]) -> None:
+        self._logger.debug("Grok response.done")
+
+    async def _handle_error(self, data: dict[str, Any]) -> None:
+        err = data.get("error", {})
+        self._emit_event(
+            AiEvent(
+                type=AiEventType.ERROR,
+                error=err.get("message"),
+                timestamp=time.time(),
+            )
+        )
+        self._logger.error("Grok error", error=err)
 
     async def _configure_session(self) -> None:
         """Send the initial session.update payload.

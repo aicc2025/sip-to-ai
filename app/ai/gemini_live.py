@@ -685,82 +685,10 @@ class GeminiLiveClient(WebSocketDuplexClient):
             self._logger.debug("Ignoring setupComplete outside session setup")
             return
 
-        # Check for server content (model response)
         if "serverContent" in data:
-            server_content = data["serverContent"]
-
-            # Check for model turn with audio
-            model_turn = server_content.get("modelTurn", {})
-            parts = model_turn.get("parts", [])
-
-            for part in parts:
-                # Handle audio data
-                if "inlineData" in part:
-                    inline_data = part["inlineData"]
-                    mime_type = inline_data.get("mimeType", "")
-                    audio_data = inline_data.get("data", "")
-
-                    if "audio" in mime_type and audio_data:
-                        await self._handle_audio(audio_data)
-
-                # Handle text (transcription)
-                if "text" in part:
-                    text = part["text"]
-                    self._logger.info(f"AI response text: {text}")
-                    self._emit_event(
-                        AiEvent(
-                            type=AiEventType.TRANSCRIPT_FINAL,
-                            data={"text": text, "role": "model"},
-                            timestamp=time.time(),
-                        )
-                    )
-
-            # Check for input transcription (user speech) - accumulate
-            if "inputTranscription" in server_content:
-                input_text = server_content["inputTranscription"].get("text", "")
-                if input_text:
-                    self._user_transcript_buffer += input_text
-
-            # Check for output transcription (model speech) - accumulate
-            if "outputTranscription" in server_content:
-                output_text = server_content["outputTranscription"].get("text", "")
-                if output_text:
-                    self._ai_transcript_buffer += output_text
-
-            # Check for turn complete - log accumulated transcription
-            if server_content.get("turnComplete"):
-                # Log accumulated user transcription
-                if self._user_transcript_buffer.strip():
-                    self._logger.info(f"User: {self._user_transcript_buffer.strip()}")
-                    self._emit_event(
-                        AiEvent(
-                            type=AiEventType.TRANSCRIPT_FINAL,
-                            data={"text": self._user_transcript_buffer.strip(), "role": "user"},
-                            timestamp=time.time(),
-                        )
-                    )
-                    self._user_transcript_buffer = ""
-
-                # Log accumulated AI transcription
-                if self._ai_transcript_buffer.strip():
-                    self._logger.info(f"AI: {self._ai_transcript_buffer.strip()}")
-                    self._ai_transcript_buffer = ""
-
-                self._logger.debug("Model turn complete")
-
-            # Check for interrupted - log what we have so far
-            if server_content.get("interrupted"):
-                if self._ai_transcript_buffer.strip():
-                    self._logger.info(f"AI (interrupted): {self._ai_transcript_buffer.strip()}")
-                    self._ai_transcript_buffer = ""
-                self._logger.info("Model response interrupted (barge-in)")
-                self._emit_event(
-                    AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "interrupted"}, timestamp=time.time())
-                )
-
+            await self._handle_server_content(data["serverContent"])
             return
 
-        # Check for tool calls
         if "toolCall" in data:
             self._logger.info("Tool call received", data=data["toolCall"])
             return
@@ -772,12 +700,10 @@ class GeminiLiveClient(WebSocketDuplexClient):
             self._start_recovery("goAway", data["goAway"])
             return
 
-        # Session resumption handle updates
         if "sessionResumptionUpdate" in data:
             self._handle_resumption_update(data["sessionResumptionUpdate"])
             return
 
-        # Check for usage metadata
         if "usageMetadata" in data:
             usage = data["usageMetadata"]
             self._logger.debug(
@@ -787,12 +713,82 @@ class GeminiLiveClient(WebSocketDuplexClient):
             )
             return
 
-        # Empty messages carry nothing
         if not data:
             return
 
-        # Log unknown message types
         self._logger.debug("Unknown message type", keys=list(data.keys()))
+
+    async def _handle_server_content(self, server_content: dict[str, Any]) -> None:
+        """Handle a serverContent event (audio, transcripts, turn state)."""
+        model_turn = server_content.get("modelTurn", {})
+        for part in model_turn.get("parts", []):
+            await self._handle_model_part(part)
+
+        if "inputTranscription" in server_content:
+            input_text = server_content["inputTranscription"].get("text", "")
+            if input_text:
+                self._user_transcript_buffer += input_text
+
+        if "outputTranscription" in server_content:
+            output_text = server_content["outputTranscription"].get("text", "")
+            if output_text:
+                self._ai_transcript_buffer += output_text
+
+        if server_content.get("turnComplete"):
+            self._finish_turn()
+
+        if server_content.get("interrupted"):
+            self._handle_interrupted()
+
+    async def _handle_model_part(self, part: dict[str, Any]) -> None:
+        """Handle one modelTurn part (inline audio or text transcription)."""
+        if "inlineData" in part:
+            inline_data = part["inlineData"]
+            mime_type = inline_data.get("mimeType", "")
+            audio_data = inline_data.get("data", "")
+            if "audio" in mime_type and audio_data:
+                await self._handle_audio(audio_data)
+
+        if "text" in part:
+            text = part["text"]
+            self._logger.info(f"AI response text: {text}")
+            self._emit_event(
+                AiEvent(
+                    type=AiEventType.TRANSCRIPT_FINAL,
+                    data={"text": text, "role": "model"},
+                    timestamp=time.time(),
+                )
+            )
+
+    def _finish_turn(self) -> None:
+        """Log and emit accumulated transcripts when a model turn completes."""
+        if self._user_transcript_buffer.strip():
+            text = self._user_transcript_buffer.strip()
+            self._logger.info(f"User: {text}")
+            self._emit_event(
+                AiEvent(
+                    type=AiEventType.TRANSCRIPT_FINAL,
+                    data={"text": text, "role": "user"},
+                    timestamp=time.time(),
+                )
+            )
+            self._user_transcript_buffer = ""
+
+        if self._ai_transcript_buffer.strip():
+            self._logger.info(f"AI: {self._ai_transcript_buffer.strip()}")
+            self._ai_transcript_buffer = ""
+
+        self._logger.debug("Model turn complete")
+
+    def _handle_interrupted(self) -> None:
+        """Handle a barge-in interruption and emit the barge-in event."""
+        if self._ai_transcript_buffer.strip():
+            self._logger.info(f"AI (interrupted): {self._ai_transcript_buffer.strip()}")
+            self._ai_transcript_buffer = ""
+        self._logger.info("Model response interrupted (barge-in)")
+        self._emit_event(
+            AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "interrupted"}, timestamp=time.time())
+        )
 
     async def _handle_audio(self, audio_base64: str) -> None:
         """Handle incoming audio data from Gemini.

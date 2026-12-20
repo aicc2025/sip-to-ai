@@ -85,8 +85,6 @@ class AudioAdapter:
         except asyncio.QueueFull:
             # Buffer full, drop frame
             self._logger.debug("Uplink buffer full, dropping frame")
-        except Exception as e:
-            self._logger.error(f"Error processing RX frame: {e}")
 
     async def feed_ai_audio(self, audio_chunk: bytes) -> None:
         """Feed audio from AI to downlink with accumulation buffer.
@@ -97,41 +95,34 @@ class AudioAdapter:
         Args:
             audio_chunk: Audio chunk from AI (PCM16 @ 8kHz, variable size from AI clients)
         """
-        try:
-            generation = self._clear_generation
+        generation = self._clear_generation
+        self._pending_bytes += audio_chunk
 
-            # Append to pending buffer
-            self._pending_bytes += audio_chunk
+        # Split into complete frames
+        offset = 0
+        frames_sent = 0
+        while offset + AudioConstants.PCM16_FRAME_SIZE <= len(self._pending_bytes):
+            frame = self._pending_bytes[offset : offset + AudioConstants.PCM16_FRAME_SIZE]
+            await self._downlink_stream.send(frame)
+            if generation != self._clear_generation:
+                # Barge-in cleared the downlink while this chunk was being
+                # queued: drop the rest of it (and the frame just queued)
+                self._downlink_stream.clear()
+                return
+            offset += AudioConstants.PCM16_FRAME_SIZE
+            frames_sent += 1
 
-            # Split into complete frames
-            offset = 0
-            frames_sent = 0
-            while offset + AudioConstants.PCM16_FRAME_SIZE <= len(self._pending_bytes):
-                frame = self._pending_bytes[offset : offset + AudioConstants.PCM16_FRAME_SIZE]
-                await self._downlink_stream.send(frame)
-                if generation != self._clear_generation:
-                    # Barge-in cleared the downlink while this chunk was being
-                    # queued: drop the rest of it (and the frame just queued)
-                    self._downlink_stream.clear()
-                    return
-                offset += AudioConstants.PCM16_FRAME_SIZE
-                frames_sent += 1
+        # Keep incomplete part for next call (no padding)
+        # This avoids inserting silence between chunks
+        self._pending_bytes = self._pending_bytes[offset:]
 
-            # Keep incomplete part for next call (no padding)
-            # This avoids inserting silence between chunks
-            self._pending_bytes = self._pending_bytes[offset:]
-
-            # Log frame processing
-            if frames_sent > 0:
-                self._logger.debug(
-                    "AI audio processed",
-                    chunk_size=len(audio_chunk),
-                    frames_sent=frames_sent,
-                    pending=len(self._pending_bytes),
-                )
-
-        except Exception as e:
-            self._logger.error(f"Error feeding AI audio: {e}")
+        if frames_sent > 0:
+            self._logger.debug(
+                "AI audio processed",
+                chunk_size=len(audio_chunk),
+                frames_sent=frames_sent,
+                pending=len(self._pending_bytes),
+            )
 
     async def get_uplink_audio(self) -> bytes:
         """Get audio from uplink for AI (SIP → AI).

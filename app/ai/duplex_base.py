@@ -301,6 +301,23 @@ class AiDuplexClient(Protocol):
         """
         ...
 
+    @property
+    @abstractmethod
+    def is_connected(self) -> bool:
+        """True while the AI connection is usable."""
+        ...
+
+    @property
+    @abstractmethod
+    def last_receive_time(self) -> float:
+        """Monotonic time of the last message received (0 if none)."""
+        ...
+
+    @abstractmethod
+    def clear_audio_queue(self) -> int:
+        """Drop queued AI downlink audio (barge-in); returns chunks dropped."""
+        ...
+
 
 class AiDuplexBase:
     """Base class for AI duplex clients with common functionality."""

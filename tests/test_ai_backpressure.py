@@ -7,7 +7,7 @@ import json
 import pytest
 import structlog
 
-from app.ai.duplex_base import AudioChunkQueue, describe_error
+from app.ai.duplex_base import AiEvent, AiEventType, AudioChunkQueue, describe_error
 from app.ai.openai_realtime import OpenAIRealtimeClient
 from app.bridge import AudioAdapter, CallSession
 from app.bridge.call_session import AiHealthCheckFailed
@@ -196,6 +196,21 @@ class TestUplinkAfterDisconnect:
         assert client.sends == 1
         assert [e for e in logs if e["log_level"] == "error"] == []
         assert len([e for e in logs if e["event"] == "AI connection lost - stopping uplink"]) == 1
+
+
+class _BrokenEventsClient(MockDuplexClient):
+    async def events(self):
+        raise RuntimeError("event stream bug")
+        yield AiEvent(type=AiEventType.ERROR)  # pragma: no cover
+
+
+class TestErrorsPropagate:
+    async def test_events_task_does_not_swallow_unexpected_error(self) -> None:
+        session = CallSession(AudioAdapter(), _BrokenEventsClient(sample_rate=8000))
+        session._running = True
+
+        with pytest.raises(RuntimeError, match="event stream bug"):
+            await session._events_safe()
 
 
 def test_describe_error_never_empty() -> None:
