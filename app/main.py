@@ -348,7 +348,7 @@ async def main(config: Config) -> None:
     """Main application entry point - starts SIP endpoint with AI bridge."""
     logger = structlog.get_logger(__name__)
 
-    logger.info("SIP-to-AI Bridge starting", version="0.4.0", ai_vendor=config.ai.vendor)
+    logger.info("SIP-to-AI Bridge starting", version="0.5.0", ai_vendor=config.ai.vendor)
 
     # Graceful shutdown on SIGINT/SIGTERM: the handler only sets an event, so
     # calls are hung up (BYE sent) from the event loop before exit. A second
@@ -386,7 +386,7 @@ def cli() -> None:
     parser = argparse.ArgumentParser(
         description="SIP-to-AI Bridge: Bidirectional audio bridge between SIP and AI services"
     )
-    parser.add_argument("--version", action="version", version="%(prog)s 0.4.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.5.0")
     parser.parse_args()
 
     load_dotenv()
