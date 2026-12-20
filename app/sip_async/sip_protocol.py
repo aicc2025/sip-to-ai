@@ -127,92 +127,91 @@ class SIPMessage:
             raise
 
     def _parse_header(self, header: str, value: str) -> None:
-        """Parse individual header (simplified from pyVoIP)."""
-
+        """Parse one header and store it in ``self.headers``."""
         if header == "Via":
-            # Via: SIP/2.0/UDP 192.168.1.100:5060;branch=z9hG4bK...
-            if "Via" not in self.headers:
-                self.headers["Via"] = []
-
-            # Extract address
-            parts = value.split(";")
-            via_info = parts[0].split()
-            if len(via_info) >= 2:
-                address_port = via_info[1]
-                if ":" in address_port:
-                    addr, port = address_port.rsplit(":", 1)
-                else:
-                    addr, port = address_port, "5060"
-
-                via_dict = {"type": via_info[0], "address": (addr, port)}
-
-                # Extract parameters (branch, etc.)
-                for param in parts[1:]:
-                    if "=" in param:
-                        k, v = param.split("=", 1)
-                        via_dict[k.strip()] = v.strip()
-
-                self.headers["Via"].append(via_dict)
-
+            self._parse_via_header(value)
         elif header in ("From", "To"):
-            # From: "Alice" <sip:alice@atlanta.com>;tag=1928301774
-            tag = ""
-            if ";tag=" in value:
-                value, tag = value.split(";tag=", 1)
-
-            # Extract address
-            match = re.search(r"<sip:([^>]+)>", value)
-            if match:
-                address = match.group(1)
-            else:
-                # No angle brackets
-                address = value.replace("sip:", "")
-
-            # Extract number and host
-            if "@" in address:
-                number, host = address.split("@", 1)
-            else:
-                number = ""
-                host = address
-
-            # Extract display name
-            display_name = re.sub(r"<.*>", "", value).strip().strip('"')
-
-            self.headers[header] = {
-                "raw": value,
-                "tag": tag,
-                "address": address,
-                "number": number,
-                "host": host,
-                "display_name": display_name,
-            }
-
+            self.headers[header] = self._parse_address_header(value)
         elif header == "Call-ID":
             self.headers[header] = value
-
         elif header == "CSeq":
-            # CSeq: 1 INVITE
-            parts = value.split()
-            if len(parts) >= 2:
-                self.headers[header] = {"number": int(parts[0]), "method": parts[1]}
-
+            self._parse_cseq_header(header, value)
         elif header == "Contact":
-            # Contact: <sip:alice@192.168.1.100:5060>
-            match = re.search(r"<sip:([^>]+)>", value)
-            if match:
-                self.headers[header] = match.group(1)
-            else:
-                self.headers[header] = value.replace("sip:", "")
-
+            self.headers[header] = self._parse_contact_header(value)
         elif header == "Content-Type":
             self.headers[header] = value
-
         elif header == "Content-Length":
             self.headers[header] = int(value)
-
         else:
             # Store as-is for other headers
             self.headers[header] = value
+
+    def _parse_via_header(self, value: str) -> None:
+        """Parse Via: SIP/2.0/UDP host:port;branch=...;..."""
+        if "Via" not in self.headers:
+            self.headers["Via"] = []
+
+        parts = value.split(";")
+        via_info = parts[0].split()
+        if len(via_info) < 2:
+            return
+
+        address_port = via_info[1]
+        if ":" in address_port:
+            addr, port = address_port.rsplit(":", 1)
+        else:
+            addr, port = address_port, "5060"
+
+        via_dict: dict[str, Any] = {"type": via_info[0], "address": (addr, port)}
+        for param in parts[1:]:
+            if "=" in param:
+                k, v = param.split("=", 1)
+                via_dict[k.strip()] = v.strip()
+
+        self.headers["Via"].append(via_dict)
+
+    @staticmethod
+    def _parse_address_header(value: str) -> dict[str, Any]:
+        """Parse From/To: [display] <sip:number@host>;tag=..."""
+        tag = ""
+        if ";tag=" in value:
+            value, tag = value.split(";tag=", 1)
+
+        match = re.search(r"<sip:([^>]+)>", value)
+        if match:
+            address = match.group(1)
+        else:
+            address = value.replace("sip:", "")
+
+        if "@" in address:
+            number, host = address.split("@", 1)
+        else:
+            number = ""
+            host = address
+
+        display_name = re.sub(r"<.*>", "", value).strip().strip('"')
+        return {
+            "raw": value,
+            "tag": tag,
+            "address": address,
+            "number": number,
+            "host": host,
+            "display_name": display_name,
+        }
+
+    def _parse_cseq_header(self, header: str, value: str) -> None:
+        """Parse CSeq: <number> <method>."""
+        parts = value.split()
+        if len(parts) >= 2:
+            self.headers[header] = {"number": int(parts[0]), "method": parts[1]}
+
+    @staticmethod
+    def _parse_contact_header(value: str) -> str:
+        """Parse Contact: <sip:user@host>."""
+        match = re.search(r"<sip:([^>]+)>", value)
+        if match:
+            return match.group(1)
+        return value.replace("sip:", "")
 
 
 @dataclass
