@@ -17,6 +17,7 @@ from app.bridge import AudioAdapter, CallSession
 from app.config import config
 from app.sip_async import AsyncCall, AsyncSIPServer
 from app.utils.agent_config import AgentConfig
+from app.utils.constants import AudioConstants
 
 
 def setup_logging() -> None:
@@ -176,8 +177,8 @@ def create_ai_client() -> AiDuplexClient:
 
         return DeepgramAgentClient(
             api_key=config.ai.deepgram_api_key,
-            sample_rate=config.audio.sip_sr,  # Use SIP sample rate (8kHz)
-            frame_ms=config.audio.frame_ms,
+            sample_rate=AudioConstants.SAMPLE_RATE,
+            frame_ms=AudioConstants.FRAME_MS,
             audio_format="mulaw",  # Deepgram uses mulaw (same as g711_ulaw)
             listen_model=config.ai.deepgram_listen_model,
             speak_model=config.ai.deepgram_speak_model,

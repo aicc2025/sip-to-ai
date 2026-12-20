@@ -1,4 +1,4 @@
-"""SIP-to-AI: bidirectional audio bridge between SIP/PJSUA2 and AI realtime voice services.
+"""SIP-to-AI: bidirectional audio bridge between SIP/RTP and AI realtime voice services.
 
 Package layout:
 - app.ai: AI voice service clients (OpenAI Realtime, Gemini Live, Grok Voice, Deepgram, 60db TTS)

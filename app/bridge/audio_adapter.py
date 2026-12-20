@@ -14,10 +14,10 @@ class AudioAdapter:
     """Audio format adapter for SIP ↔ AI audio streaming.
 
     Simplified data flow (PCM16 passthrough):
-    - PJSUA2 provides PCM16 @ 8kHz (onFrameReceived)
+    - RTPAudioBridge decodes caller RTP and feeds PCM16 @ 8kHz frames to this adapter
     - Pass PCM16 directly to AI (AI clients handle their own conversions)
     - AI returns PCM16 @ 8kHz (all AI clients normalize to this)
-    - Pass through to PJSUA2 (onFrameRequested)
+    - RTPAudioBridge reads queued downlink frames and encodes them for RTP
     """
 
     def __init__(self, uplink_capacity: int = 100, downlink_capacity: int = 200) -> None:
@@ -70,7 +70,7 @@ class AudioAdapter:
         return self._downlink_stream
 
     def on_rx_pcm16_8k(self, pcm16_frame: bytes) -> None:
-        """Handle received PCM16 frame from PJSUA2 (called from PJSUA2 thread).
+        """Queue a received 20 ms PCM16 @ 8 kHz uplink frame for the AI.
 
         Args:
             pcm16_frame: 20ms PCM16 frame at 8kHz (320 bytes)
@@ -87,28 +87,6 @@ class AudioAdapter:
             self._logger.debug("Uplink buffer full, dropping frame")
         except Exception as e:
             self._logger.error(f"Error processing RX frame: {e}")
-
-    def get_tx_pcm16_8k_nowait(self) -> bytes:
-        """Get next 20ms PCM16 frame for PJSUA2 output (non-blocking).
-
-        This is a synchronous non-blocking method for use in PJSUA2 callbacks.
-
-        Returns:
-            20ms PCM16 frame at 8kHz (320 bytes), or silence if no data available
-        """
-        try:
-            # Receive PCM16 frame from downlink stream (non-blocking)
-            pcm16_frame = self._downlink_stream.receive_nowait()
-            self._frames_sent += 1
-            return pcm16_frame
-
-        except asyncio.QueueEmpty:
-            # No data available, return silence
-            return AudioConstants.SILENCE_FRAME
-        except Exception as e:
-            self._logger.error(f"Error generating TX frame: {e}")
-            # Return silence on error
-            return AudioConstants.SILENCE_FRAME
 
     async def feed_ai_audio(self, audio_chunk: bytes) -> None:
         """Feed audio from AI to downlink with accumulation buffer.

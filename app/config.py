@@ -35,75 +35,14 @@ def _optional_number[N: (int, float)](name: str, cast: Callable[[str], N]) -> N 
 
 @dataclass(frozen=True)
 class AudioConfig:
-    """Audio processing configuration.
+    """Configurable buffer limits for SIP ↔ AI audio streaming.
 
-    Note: Fixed audio parameters for telephony compatibility:
-    - Frame duration: 20ms (telephony standard)
-    - Sample rate: 8kHz (PJSUA2 and telephony standard)
-    - PJSUA2: PCM16 @ 8kHz (320 bytes/frame)
-    - AI clients: Handle conversion internally (PCM16 → their format)
+    Fixed telephony format parameters (8 kHz, 20 ms frames) are defined once in
+    AudioConstants; AI clients handle their own format conversions internally.
     """
 
-    # Fixed audio parameters (not configurable)
-    FRAME_MS: int = 20  # Fixed: 20ms telephony standard
-    SAMPLE_RATE: int = 8000  # Fixed: 8kHz telephony standard
-
-    # Buffer configuration (configurable)
     uplink_buf_frames: int = 100
     downlink_buf_frames: int = 200
-
-    @property
-    def frame_ms(self) -> int:
-        """Frame duration in milliseconds."""
-        return self.FRAME_MS
-
-    @property
-    def sip_sr(self) -> int:
-        """SIP sample rate (compatibility alias)."""
-        return self.SAMPLE_RATE
-
-    @property
-    def ai_sr(self) -> int:
-        """AI sample rate (compatibility alias)."""
-        return self.SAMPLE_RATE
-
-    @property
-    def frame_size_sip(self) -> int:
-        """Samples per frame at SIP sample rate."""
-        return (self.sip_sr * self.frame_ms) // 1000
-
-    @property
-    def frame_size_ai(self) -> int:
-        """Samples per frame at AI sample rate."""
-        return (self.ai_sr * self.frame_ms) // 1000
-
-    @property
-    def bytes_per_frame_sip_pcm16(self) -> int:
-        """Bytes per frame for SIP in PCM16 format (PJSUA2 interface).
-
-        Returns:
-            320 bytes for 20ms @ 8kHz PCM16
-        """
-        return self.frame_size_sip * 2
-
-    @property
-    def bytes_per_frame_sip(self) -> int:
-        """Bytes per frame for SIP (PCM16). Alias for bytes_per_frame_sip_pcm16."""
-        return self.bytes_per_frame_sip_pcm16
-
-    @property
-    def bytes_per_frame_ai_g711(self) -> int:
-        """Bytes per frame for AI in G.711 format (OpenAI Realtime).
-
-        Returns:
-            160 bytes for 20ms @ 8kHz G.711
-        """
-        return self.frame_size_ai
-
-    @property
-    def bytes_per_frame_ai(self) -> int:
-        """Bytes per frame for AI (G.711). Alias for bytes_per_frame_ai_g711."""
-        return self.bytes_per_frame_ai_g711
 
 
 @dataclass(frozen=True)
@@ -169,11 +108,10 @@ class AIConfig:
 
 @dataclass(frozen=True)
 class SIPConfig:
-    """SIP/PJSUA2 configuration for userless account (receive-only mode).
+    """SIP endpoint configuration (receive-only mode for incoming calls).
 
-    Note: This configuration is for receiving incoming SIP INVITE requests only.
-    No registration to SIP server required.
-    Typically used in internal network, TLS not required.
+    Listens for incoming SIP INVITE requests only; no registration to a SIP
+    server is required. Typically used on an internal network without TLS.
     """
 
     domain: str = "localhost"  # SIP domain/IP for URI (useful for multi-IP servers)

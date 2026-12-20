@@ -14,10 +14,10 @@ class TestAudioAdapter:
 
     @pytest.mark.asyncio
     async def test_pcm16_passthrough_uplink(self) -> None:
-        """Test PCM16 passthrough for uplink (PJSUA2 -> AI)."""
+        """Test PCM16 passthrough for uplink (SIP -> AI)."""
         adapter = AudioAdapter(uplink_capacity=10, downlink_capacity=10)
 
-        # Generate test PCM16 frame from PJSUA2 (20ms at 8kHz = 320 bytes)
+        # Generate test PCM16 frame from the SIP/RTP side (20ms at 8kHz = 320 bytes)
         pcm16_frame = bytes([0] * 320)  # PCM16 silence
 
         # Process uplink
