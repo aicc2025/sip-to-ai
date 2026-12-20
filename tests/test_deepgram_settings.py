@@ -9,7 +9,7 @@
 
 import json
 import time
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -18,20 +18,22 @@ from app.ai.duplex_base import AiEventType, is_barge_in_event
 from tests.fake_ws import FakeWebSocket, patch_connect
 
 PCM_FRAME = b"\x10\x00" * 160  # 20 ms PCM16 @ 8 kHz
-LEGACY = dict(
-    listen_model="nova-2", speak_model="aura-asteria-en", llm_model="gpt-4o-mini"
-)
+LEGACY = {
+    "listen_model": "nova-2",
+    "speak_model": "aura-asteria-en",
+    "llm_model": "gpt-4o-mini",
+}
 
 
-def _settings(**overrides: Any) -> Dict[str, Any]:
-    kwargs: Dict[str, Any] = dict(
-        audio_format="mulaw",
-        sample_rate=8000,
-        listen_model="flux-general-en",
-        speak_model="flux-kit-en",
-        llm_model="gpt-4o-mini",
-        instructions="Be brief.",
-    )
+def _settings(**overrides: Any) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "audio_format": "mulaw",
+        "sample_rate": 8000,
+        "listen_model": "flux-general-en",
+        "speak_model": "flux-kit-en",
+        "llm_model": "gpt-4o-mini",
+        "instructions": "Be brief.",
+    }
     kwargs.update(overrides)
     return build_settings(**kwargs)
 
@@ -41,14 +43,18 @@ class TestSettingsPayload:
         s = _settings(greeting="Hi")
         agent = s["agent"]
         assert agent["listen"]["provider"] == {
-            "type": "deepgram", "version": "v2", "model": "flux-general-en",
+            "type": "deepgram",
+            "version": "v2",
+            "model": "flux-general-en",
         }
         assert agent["think"] == {
             "provider": {"type": "open_ai", "model": "gpt-4o-mini"},
             "prompt": "Be brief.",
         }
         assert agent["speak"]["provider"] == {
-            "type": "deepgram", "version": "v2", "model": "flux-kit-en",
+            "type": "deepgram",
+            "version": "v2",
+            "model": "flux-kit-en",
         }
         assert agent["greeting"] == "Hi"
         assert s["audio"]["input"] == {"encoding": "mulaw", "sample_rate": 8000}
@@ -57,10 +63,15 @@ class TestSettingsPayload:
     def test_legacy_models_use_v1(self) -> None:
         agent = _settings(**LEGACY)["agent"]
         assert agent["listen"]["provider"] == {
-            "type": "deepgram", "version": "v1", "model": "nova-2", "language": "en",
+            "type": "deepgram",
+            "version": "v1",
+            "model": "nova-2",
+            "language": "en",
         }
         assert agent["speak"]["provider"] == {
-            "type": "deepgram", "version": "v1", "model": "aura-asteria-en",
+            "type": "deepgram",
+            "version": "v1",
+            "model": "aura-asteria-en",
         }
         assert agent["think"]["provider"]["model"] == "gpt-4o-mini"
 
@@ -70,7 +81,7 @@ class TestSettingsPayload:
         assert agent["speak"]["provider"]["version"] == "v1"
 
     @pytest.mark.parametrize("overrides", [{}, LEGACY, {"speak_provider": "60db"}])
-    def test_speak_never_sends_language(self, overrides: Dict[str, Any]) -> None:
+    def test_speak_never_sends_language(self, overrides: dict[str, Any]) -> None:
         assert "language" not in _settings(**overrides)["agent"]["speak"]["provider"]
 
     def test_flux_listen_has_no_language(self) -> None:
@@ -88,12 +99,13 @@ class TestSettingsPayload:
         assert "speed" not in plain["speak"]["provider"]
 
         tuned = _settings(
-            eot_threshold=0.8, eager_eot_threshold=0.5, eot_timeout_ms=4000,
+            eot_threshold=0.8,
+            eager_eot_threshold=0.5,
+            eot_timeout_ms=4000,
             speak_speed=1.1,
         )["agent"]
         listen = tuned["listen"]["provider"]
-        assert (listen["eot_threshold"], listen["eager_eot_threshold"],
-                listen["eot_timeout_ms"]) == (0.8, 0.5, 4000)
+        assert (listen["eot_threshold"], listen["eager_eot_threshold"], listen["eot_timeout_ms"]) == (0.8, 0.5, 4000)
         assert tuned["speak"]["provider"]["speed"] == 1.1
 
     def test_eot_settings_ignored_for_legacy_listen(self) -> None:
@@ -229,9 +241,7 @@ class TestGreetingGuard:
         assert client._caller_frames_forwarded == 1
 
     def test_60db_has_no_deepgram_greeting_guard(self) -> None:
-        client = DeepgramAgentClient(
-            api_key="dg", greeting="Hi", speak_provider="60db", sixtydb_api_key="k"
-        )
+        client = DeepgramAgentClient(api_key="dg", greeting="Hi", speak_provider="60db", sixtydb_api_key="k")
         assert client._greeting_pending is False
 
 

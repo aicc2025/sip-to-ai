@@ -23,8 +23,14 @@ from tests.test_sip_call_lifecycle import (
 )
 
 
-def _request(method: str, call_id: str = CALL_ID, cseq: int = 1, to_tag: str = "",
-             branch: str = "z9hG4bK1", cseq_method: str | None = None) -> SIPMessage:
+def _request(
+    method: str,
+    call_id: str = CALL_ID,
+    cseq: int = 1,
+    to_tag: str = "",
+    branch: str = "z9hG4bK1",
+    cseq_method: str | None = None,
+) -> SIPMessage:
     to = "<sip:test@127.0.0.1:6060>" + (f";tag={to_tag}" if to_tag else "")
     raw = (
         f"{method} sip:test@127.0.0.1:6060 SIP/2.0\r\n"

@@ -36,7 +36,8 @@ import base64
 import json
 import os
 import time
-from typing import Any, AsyncIterator, Dict, Optional, Set
+from collections.abc import AsyncIterator
+from typing import Any
 
 import structlog
 import websockets
@@ -53,8 +54,8 @@ class GeminiLiveClient(AiDuplexBase):
     WS_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
     # Audio sample rates
-    SIP_SAMPLE_RATE = 8000      # SIP uses 8kHz
-    GEMINI_INPUT_RATE = 16000   # Gemini expects 16kHz input
+    SIP_SAMPLE_RATE = 8000  # SIP uses 8kHz
+    GEMINI_INPUT_RATE = 16000  # Gemini expects 16kHz input
     GEMINI_OUTPUT_RATE = 24000  # Gemini outputs 24kHz
 
     # Pong wait for ping(). Gemini pongs were observed to take 8-30s, so a
@@ -74,12 +75,12 @@ class GeminiLiveClient(AiDuplexBase):
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
+        api_key: str | None = None,
         model: str = "gemini-4-live",
         voice: str = "Puck",
         instructions: str = "You are a helpful assistant.",
-        greeting: Optional[str] = None,
-        ws_url: Optional[str] = None,
+        greeting: str | None = None,
+        ws_url: str | None = None,
         resume_budget_sec: float = 30.0,
         resume_initial_backoff_sec: float = 0.5,
         resume_max_backoff_sec: float = 4.0,
@@ -116,15 +117,15 @@ class GeminiLiveClient(AiDuplexBase):
 
         # Current socket. Replaced by the recovery task; every socket has its
         # own reader task, and readers of replaced sockets stop processing.
-        self._ws: Optional[ClientConnection] = None
+        self._ws: ClientConnection | None = None
         # True when the current socket is known to be closed (uplink frames are
         # dropped until a new socket is installed)
         self._ws_lost = False
-        self._reader_tasks: Set[asyncio.Task[None]] = set()
+        self._reader_tasks: set[asyncio.Task[None]] = set()
 
         # Session resumption
-        self._resume_handle: Optional[str] = None
-        self._recovery_task: Optional[asyncio.Task[None]] = None
+        self._resume_handle: str | None = None
+        self._recovery_task: asyncio.Task[None] | None = None
         self._closing = False
         self._frames_dropped = 0
         self._recoveries = 0
@@ -163,18 +164,8 @@ class GeminiLiveClient(AiDuplexBase):
 
         self._connected = True
         self._install_socket(ws)
-        self._emit_event(
-            AiEvent(
-                type=AiEventType.CONNECTED,
-                data={"resumed": False},
-                timestamp=time.time()
-            )
-        )
-        self._logger.info(
-            "Gemini Live connected",
-            model=self._model,
-            voice=self._voice
-        )
+        self._emit_event(AiEvent(type=AiEventType.CONNECTED, data={"resumed": False}, timestamp=time.time()))
+        self._logger.info("Gemini Live connected", model=self._model, voice=self._voice)
 
         # Send greeting if configured
         if self._greeting:
@@ -249,7 +240,7 @@ class GeminiLiveClient(AiDuplexBase):
                 f"Frame #{self._audio_frames_sent + 1}",
                 input_size=len(frame_20ms),
                 output_size=len(pcm16_16k),
-                expected_output=640  # 320 samples * 2 bytes @ 16kHz
+                expected_output=640,  # 320 samples * 2 bytes @ 16kHz
             )
 
         # Send realtime input message with base64-encoded audio.
@@ -257,10 +248,7 @@ class GeminiLiveClient(AiDuplexBase):
         # (WebSocket close 1007) by newer Live API models.
         message = {
             "realtimeInput": {
-                "audio": {
-                    "mimeType": "audio/pcm;rate=16000",
-                    "data": base64.b64encode(pcm16_16k).decode("utf-8")
-                }
+                "audio": {"mimeType": "audio/pcm;rate=16000", "data": base64.b64encode(pcm16_16k).decode("utf-8")}
             }
         }
 
@@ -311,7 +299,7 @@ class GeminiLiveClient(AiDuplexBase):
                 self._logger.error("Event stream error", error=str(e))
                 break
 
-    async def update_session(self, config: Dict[str, Any]) -> None:
+    async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
         Note: Gemini Live has limited session update support.
@@ -326,8 +314,7 @@ class GeminiLiveClient(AiDuplexBase):
         # Gemini allows updating some parameters via setup message
         # But model cannot be changed after initial setup
         self._logger.warning(
-            "Session update requested - Gemini has limited update support",
-            config_keys=list(config.keys())
+            "Session update requested - Gemini has limited update support", config_keys=list(config.keys())
         )
 
     async def ping(self) -> bool:
@@ -348,7 +335,7 @@ class GeminiLiveClient(AiDuplexBase):
             pong_waiter = await self._ws.ping()
             await asyncio.wait_for(pong_waiter, timeout=self.PING_TIMEOUT_SEC)
             return True
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return False
 
     async def reconnect(self) -> None:
@@ -372,7 +359,7 @@ class GeminiLiveClient(AiDuplexBase):
         if not self._connected:
             raise ConnectionError("Gemini Live reconnect failed")
 
-    def _build_setup_message(self, handle: Optional[str]) -> Dict[str, Any]:
+    def _build_setup_message(self, handle: str | None) -> dict[str, Any]:
         """Build the session setup message.
 
         Args:
@@ -386,33 +373,19 @@ class GeminiLiveClient(AiDuplexBase):
                 "model": f"models/{self._model}",
                 "generationConfig": {
                     "responseModalities": ["AUDIO"],
-                    "speechConfig": {
-                        "voiceConfig": {
-                            "prebuiltVoiceConfig": {
-                                "voiceName": self._voice
-                            }
-                        }
-                    }
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self._voice}}},
                 },
-                "systemInstruction": {
-                    "parts": [{
-                        "text": self._instructions
-                    }]
-                },
+                "systemInstruction": {"parts": [{"text": self._instructions}]},
                 "inputAudioTranscription": {},
                 "outputAudioTranscription": {},
                 # Request resumption handles; an empty object starts a new session
                 "sessionResumption": {"handle": handle} if handle else {},
                 # Removes the 15-minute audio session limit
-                "contextWindowCompression": {"slidingWindow": {}}
+                "contextWindowCompression": {"slidingWindow": {}},
             }
         }
 
-    async def _send_setup(
-        self,
-        ws: Optional[ClientConnection] = None,
-        handle: Optional[str] = None
-    ) -> None:
+    async def _send_setup(self, ws: ClientConnection | None = None, handle: str | None = None) -> None:
         """Send the session setup message.
 
         Args:
@@ -428,12 +401,12 @@ class GeminiLiveClient(AiDuplexBase):
             model=self._model,
             voice=self._voice,
             instructions_length=len(self._instructions),
-            resume=handle is not None
+            resume=handle is not None,
         )
 
         await target.send(json.dumps(self._build_setup_message(handle)))
 
-    async def _open_session(self, handle: Optional[str]) -> ClientConnection:
+    async def _open_session(self, handle: str | None) -> ClientConnection:
         """Open a socket, send setup and wait for setupComplete.
 
         The socket is not installed; the caller swaps it in. Messages received
@@ -484,7 +457,7 @@ class GeminiLiveClient(AiDuplexBase):
         self._logger.info("Gemini setup complete", resume=handle is not None)
         return ws
 
-    def _install_socket(self, ws: ClientConnection) -> Optional[ClientConnection]:
+    def _install_socket(self, ws: ClientConnection) -> ClientConnection | None:
         """Make ws the current socket and start its reader task.
 
         Args:
@@ -504,7 +477,7 @@ class GeminiLiveClient(AiDuplexBase):
         task.add_done_callback(self._reader_tasks.discard)
         return old if old is not ws else None
 
-    async def _retire_socket(self, ws: ClientConnection, timeout: Optional[float] = None) -> None:
+    async def _retire_socket(self, ws: ClientConnection, timeout: float | None = None) -> None:
         """Close a socket that is being replaced or failed.
 
         Waits for the close handshake, then aborts the transport on timeout.
@@ -532,7 +505,7 @@ class GeminiLiveClient(AiDuplexBase):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _handle_resumption_update(self, update: Dict[str, Any]) -> None:
+    def _handle_resumption_update(self, update: dict[str, Any]) -> None:
         """Store a new session resumption handle.
 
         Args:
@@ -549,7 +522,7 @@ class GeminiLiveClient(AiDuplexBase):
         if self._frames_dropped == 1:
             self._logger.info("Dropping uplink audio while Gemini session reconnects")
 
-    def _start_recovery(self, reason: str, detail: Optional[Any] = None) -> None:
+    def _start_recovery(self, reason: str, detail: Any | None = None) -> None:
         """Start the background session swap/recovery if not already running.
 
         Args:
@@ -563,16 +536,10 @@ class GeminiLiveClient(AiDuplexBase):
             return
 
         self._logger.warning(
-            "Gemini session recovery started",
-            reason=reason,
-            detail=detail,
-            has_handle=self._resume_handle is not None
+            "Gemini session recovery started", reason=reason, detail=detail, has_handle=self._resume_handle is not None
         )
         self._frames_dropped = 0
-        self._recovery_task = asyncio.create_task(
-            self._recover(reason),
-            name="gemini-session-recovery"
-        )
+        self._recovery_task = asyncio.create_task(self._recover(reason), name="gemini-session-recovery")
 
     async def _recover(self, reason: str) -> None:
         """Replace the current socket, keeping the conversation when possible.
@@ -598,8 +565,7 @@ class GeminiLiveClient(AiDuplexBase):
             self._ws_lost = True
             await self._retire_socket(old, timeout=self.PLANNED_CLOSE_TIMEOUT_SEC)
             self._logger.info(
-                "Old Gemini socket closed for session swap",
-                elapsed_sec=round(time.monotonic() - started, 2)
+                "Old Gemini socket closed for session swap", elapsed_sec=round(time.monotonic() - started, 2)
             )
         await self._recover_steps(reason, started)
 
@@ -610,7 +576,7 @@ class GeminiLiveClient(AiDuplexBase):
             reason: Why the socket is replaced
             started: time.monotonic() when the recovery started
         """
-        new_ws: Optional[ClientConnection] = None
+        new_ws: ClientConnection | None = None
         resumed = False
 
         handle = self._resume_handle
@@ -629,7 +595,7 @@ class GeminiLiveClient(AiDuplexBase):
                         "Gemini session resume attempt failed",
                         attempt=attempt,
                         elapsed_sec=round(elapsed, 1),
-                        error=describe_error(e)
+                        error=describe_error(e),
                     )
                 remaining = self._resume_budget_sec - (time.monotonic() - started)
                 if remaining <= 0:
@@ -643,10 +609,9 @@ class GeminiLiveClient(AiDuplexBase):
 
         if new_ws is None:
             self._logger.error(
-                "Gemini session resumption failed - starting a fresh session; "
-                "the conversation context is lost",
+                "Gemini session resumption failed - starting a fresh session; the conversation context is lost",
                 reason=reason,
-                elapsed_sec=round(time.monotonic() - started, 1)
+                elapsed_sec=round(time.monotonic() - started, 1),
             )
             self._resume_handle = None
             for attempt in range(1, self.FRESH_SESSION_ATTEMPTS + 1):
@@ -655,9 +620,7 @@ class GeminiLiveClient(AiDuplexBase):
                     break
                 except Exception as e:
                     self._logger.warning(
-                        "Gemini fresh session attempt failed",
-                        attempt=attempt,
-                        error=describe_error(e)
+                        "Gemini fresh session attempt failed", attempt=attempt, error=describe_error(e)
                     )
                     if attempt < self.FRESH_SESSION_ATTEMPTS:
                         await asyncio.sleep(self.FRESH_SESSION_RETRY_DELAY_SEC)
@@ -666,7 +629,7 @@ class GeminiLiveClient(AiDuplexBase):
             self._logger.error(
                 "Gemini session recovery failed - ending AI stream",
                 reason=reason,
-                elapsed_sec=round(time.monotonic() - started, 1)
+                elapsed_sec=round(time.monotonic() - started, 1),
             )
             await self._fail_session()
             return
@@ -683,7 +646,7 @@ class GeminiLiveClient(AiDuplexBase):
             resumed=resumed,
             elapsed_sec=round(time.monotonic() - started, 2),
             frames_dropped=self._frames_dropped,
-            recoveries=self._recoveries
+            recoveries=self._recoveries,
         )
         if old is not None:
             await self._retire_socket(old)
@@ -693,12 +656,7 @@ class GeminiLiveClient(AiDuplexBase):
         if self._closing or not self._connected:
             return
         self._connected = False
-        self._emit_event(
-            AiEvent(
-                type=AiEventType.DISCONNECTED,
-                timestamp=time.time()
-            )
-        )
+        self._emit_event(AiEvent(type=AiEventType.DISCONNECTED, timestamp=time.time()))
         self._audio_queue.put_nowait(b"")
         ws = self._ws
         if ws is not None:
@@ -712,13 +670,13 @@ class GeminiLiveClient(AiDuplexBase):
         # Send text content to trigger greeting response
         greeting_message = {
             "clientContent": {
-                "turns": [{
-                    "role": "user",
-                    "parts": [{
-                        "text": f"[System: Greet the caller with this message: {self._greeting}]"
-                    }]
-                }],
-                "turnComplete": True
+                "turns": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": f"[System: Greet the caller with this message: {self._greeting}]"}],
+                    }
+                ],
+                "turnComplete": True,
             }
         }
 
@@ -744,11 +702,10 @@ class GeminiLiveClient(AiDuplexBase):
                     self._logger.warning(
                         "WebSocket connection closed unexpectedly",
                         code=rcvd.code if rcvd else None,
-                        reason=rcvd.reason if rcvd else None
+                        reason=rcvd.reason if rcvd else None,
                     )
                     self._start_recovery(
-                        "connection lost",
-                        {"code": rcvd.code, "reason": rcvd.reason} if rcvd else None
+                        "connection lost", {"code": rcvd.code, "reason": rcvd.reason} if rcvd else None
                     )
                 return
             except Exception as e:
@@ -772,7 +729,7 @@ class GeminiLiveClient(AiDuplexBase):
             except Exception as e:
                 self._logger.error("Message handler error", error=str(e))
 
-    async def _process_message(self, data: Dict[str, Any]) -> None:
+    async def _process_message(self, data: dict[str, Any]) -> None:
         """Process WebSocket message from Gemini.
 
         Args:
@@ -809,7 +766,7 @@ class GeminiLiveClient(AiDuplexBase):
                         AiEvent(
                             type=AiEventType.TRANSCRIPT_FINAL,
                             data={"text": text, "role": "model"},
-                            timestamp=time.time()
+                            timestamp=time.time(),
                         )
                     )
 
@@ -834,7 +791,7 @@ class GeminiLiveClient(AiDuplexBase):
                         AiEvent(
                             type=AiEventType.TRANSCRIPT_FINAL,
                             data={"text": self._user_transcript_buffer.strip(), "role": "user"},
-                            timestamp=time.time()
+                            timestamp=time.time(),
                         )
                     )
                     self._user_transcript_buffer = ""
@@ -853,11 +810,7 @@ class GeminiLiveClient(AiDuplexBase):
                     self._ai_transcript_buffer = ""
                 self._logger.info("Model response interrupted (barge-in)")
                 self._emit_event(
-                    AiEvent(
-                        type=AiEventType.TRANSCRIPT_PARTIAL,
-                        data={"event": "interrupted"},
-                        timestamp=time.time()
-                    )
+                    AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "interrupted"}, timestamp=time.time())
                 )
 
             return
@@ -885,7 +838,7 @@ class GeminiLiveClient(AiDuplexBase):
             self._logger.debug(
                 "Usage metadata",
                 prompt_tokens=usage.get("promptTokenCount"),
-                response_tokens=usage.get("responseTokenCount")
+                response_tokens=usage.get("responseTokenCount"),
             )
             return
 
@@ -922,12 +875,12 @@ class GeminiLiveClient(AiDuplexBase):
                 f"Received {self._audio_chunks_received} audio chunks from Gemini",
                 pcm16_24k=f"{len(pcm16_24k)}B",
                 pcm16_8k=f"{len(pcm16_8k)}B",
-                duration=f"{duration_ms:.1f}ms"
+                duration=f"{duration_ms:.1f}ms",
             )
         elif self._audio_chunks_received <= 5:
             self._logger.info(
                 f"Chunk #{self._audio_chunks_received}",
                 pcm16_24k=f"{len(pcm16_24k)}B",
                 pcm16_8k=f"{len(pcm16_8k)}B",
-                duration=f"{duration_ms:.1f}ms"
+                duration=f"{duration_ms:.1f}ms",
             )

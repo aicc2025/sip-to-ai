@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from typing import Optional
 
 import structlog
 
@@ -30,11 +29,7 @@ class CallSession:
     # Pings attempted before the connection is declared dead
     HEALTH_PING_ATTEMPTS = 2
 
-    def __init__(
-        self,
-        audio_adapter: AudioAdapter,
-        ai_client: AiDuplexClient
-    ) -> None:
+    def __init__(self, audio_adapter: AudioAdapter, ai_client: AiDuplexClient) -> None:
         """Initialize call session.
 
         Args:
@@ -46,7 +41,7 @@ class CallSession:
 
         self._running = False
         self._stopped = False
-        self._task_group_task: Optional[asyncio.Task[None]] = None
+        self._task_group_task: asyncio.Task[None] | None = None
         # Set once the session has ended (runner finished, stop() or start failure)
         self._ended_event = asyncio.Event()
 
@@ -75,28 +70,16 @@ class CallSession:
                 try:
                     async with asyncio.TaskGroup() as tg:
                         self._logger.info("📋 Starting uplink task...")
-                        tg.create_task(
-                            self._uplink_safe(),
-                            name="session-uplink"
-                        )
+                        tg.create_task(self._uplink_safe(), name="session-uplink")
 
                         self._logger.info("📋 Starting AI receive task...")
-                        tg.create_task(
-                            self._ai_recv_safe(),
-                            name="session-ai-recv"
-                        )
+                        tg.create_task(self._ai_recv_safe(), name="session-ai-recv")
 
                         self._logger.info("📋 Starting AI events task...")
-                        tg.create_task(
-                            self._events_safe(),
-                            name="session-ai-events"
-                        )
+                        tg.create_task(self._events_safe(), name="session-ai-events")
 
                         self._logger.info("📋 Starting health task...")
-                        tg.create_task(
-                            self._health_safe(),
-                            name="session-health"
-                        )
+                        tg.create_task(self._health_safe(), name="session-health")
 
                         self._logger.info("✅ All call session tasks started")
                     # TaskGroup exits when all tasks complete or on exception
@@ -114,15 +97,9 @@ class CallSession:
 
                 except* Exception as eg:
                     # Unexpected exceptions
-                    self._logger.error(
-                        "CallSession TaskGroup exceptions",
-                        count=len(eg.exceptions)
-                    )
+                    self._logger.error("CallSession TaskGroup exceptions", count=len(eg.exceptions))
                     for exc in eg.exceptions:
-                        self._logger.error(
-                            f"Exception: {type(exc).__name__}: {exc}",
-                            exc_info=exc
-                        )
+                        self._logger.error(f"Exception: {type(exc).__name__}: {exc}", exc_info=exc)
 
                 finally:
                     self._running = False
@@ -130,10 +107,7 @@ class CallSession:
                     self._logger.info("Session runner finished")
 
             # Create background task and store reference
-            self._task_group_task = asyncio.create_task(
-                _run_session(),
-                name="call-session-runner"
-            )
+            self._task_group_task = asyncio.create_task(_run_session(), name="call-session-runner")
             self._logger.info("Call session started - TaskGroup launched")
 
         except BaseException as e:
@@ -208,11 +182,7 @@ class CallSession:
                         self._logger.info("🔊 First frame sent to AI!")
 
                     if frames_processed % AudioConstants.LOG_INTERVAL_FRAMES == 0:
-                        self._logger.info(
-                            "🔊 Uplink processed frames",
-                            count=frames_processed,
-                            direction="SIP → AI"
-                        )
+                        self._logger.info("🔊 Uplink processed frames", count=frames_processed, direction="SIP → AI")
 
                 except TimeoutError:
                     # No data available, continue
@@ -220,9 +190,7 @@ class CallSession:
                 except ConnectionError as e:
                     # AI connection is gone: stop sending (the receive task ends the session)
                     self._logger.warning(
-                        "AI connection lost - stopping uplink",
-                        error=describe_error(e),
-                        frames_sent=frames_processed
+                        "AI connection lost - stopping uplink", error=describe_error(e), frames_sent=frames_processed
                     )
                     return
                 except Exception as e:
@@ -231,14 +199,16 @@ class CallSession:
                         self._logger.warning(
                             "AI connection lost - stopping uplink",
                             error=describe_error(e),
-                            frames_sent=frames_processed
+                            frames_sent=frames_processed,
                         )
                         return
                     # Log the first error with traceback, then only a periodic count
                     if frame_errors == 1:
                         self._logger.error(f"Uplink frame error: {describe_error(e)}", exc_info=True)
                     elif frame_errors % 500 == 0:
-                        self._logger.error("Uplink frame errors continue", errors=frame_errors, last_error=describe_error(e))
+                        self._logger.error(
+                            "Uplink frame errors continue", errors=frame_errors, last_error=describe_error(e)
+                        )
                     await asyncio.sleep(0.01)
 
         except asyncio.CancelledError:
@@ -316,7 +286,7 @@ class CallSession:
         self._logger.info(
             "Barge-in: caller speech started, cleared queued AI audio",
             ai_chunks_dropped=ai_chunks,
-            downlink_frames_dropped=downlink_frames
+            downlink_frames_dropped=downlink_frames,
         )
 
     async def _health_safe(self) -> None:
@@ -357,7 +327,7 @@ class CallSession:
                         "AI health ping failed",
                         check=health_checks,
                         attempt=attempt,
-                        max_attempts=self.HEALTH_PING_ATTEMPTS
+                        max_attempts=self.HEALTH_PING_ATTEMPTS,
                     )
 
                 if not healthy:

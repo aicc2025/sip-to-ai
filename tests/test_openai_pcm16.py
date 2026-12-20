@@ -46,9 +46,7 @@ class TestSessionConfig:
         assert session["audio"]["output"]["voice"] == "marin"
 
     def test_pcm16_session_config_uses_audio_pcm_24k(self) -> None:
-        client = OpenAIRealtimeClient(
-            api_key="sk-test", audio_format="pcm16", noise_reduction="none", voice=""
-        )
+        client = OpenAIRealtimeClient(api_key="sk-test", audio_format="pcm16", noise_reduction="none", voice="")
         config = client._build_session_config()
         session = config["session"]
 
@@ -171,9 +169,7 @@ class TestGreetingFallback:
 
         await client._send_greeting()
         await client._process_message({"type": "response.created", "response": {}})
-        await client._process_message(
-            {"type": "error", "error": {"message": "x", "param": "response.conversation"}}
-        )
+        await client._process_message({"type": "error", "error": {"message": "x", "param": "response.conversation"}})
 
         assert len(ws.events) == 1
         assert not client._event_queue.empty()

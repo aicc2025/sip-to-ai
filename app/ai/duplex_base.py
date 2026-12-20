@@ -4,20 +4,23 @@ import asyncio
 import time
 from abc import abstractmethod
 from collections import deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, AsyncIterator, Dict, Optional, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import structlog
 
 # Event markers (AiEvent.data["event"]) that mean the caller started speaking.
 # Vendors report them as TRANSCRIPT_PARTIAL events; the bridge uses them to
 # drop queued downlink audio so the caller can interrupt the AI (barge-in).
-BARGE_IN_EVENTS = frozenset({
-    "speech_started",  # OpenAI Realtime / Grok: input_audio_buffer.speech_started
-    "user_started_speaking",  # Deepgram: UserStartedSpeaking
-    "interrupted",  # Gemini Live: serverContent.interrupted
-})
+BARGE_IN_EVENTS = frozenset(
+    {
+        "speech_started",  # OpenAI Realtime / Grok: input_audio_buffer.speech_started
+        "user_started_speaking",  # Deepgram: UserStartedSpeaking
+        "interrupted",  # Gemini Live: serverContent.interrupted
+    }
+)
 
 
 class AiEventType(Enum):
@@ -38,9 +41,9 @@ class AiEvent:
     """AI event data."""
 
     type: AiEventType
-    data: Optional[Dict[str, Any]] = None
+    data: dict[str, Any] | None = None
     timestamp: float = 0.0
-    error: Optional[str] = None
+    error: str | None = None
 
 
 def is_barge_in_event(event: AiEvent) -> bool:
@@ -265,7 +268,7 @@ class AiDuplexClient(Protocol):
         ...
 
     @abstractmethod
-    async def update_session(self, config: Dict[str, Any]) -> None:
+    async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
         Args:
@@ -309,7 +312,7 @@ class SessionConfig:
     encoding: str = "pcm16"
 
     # Voice configuration
-    voice: Optional[str] = None
+    voice: str | None = None
     language: str = "en-US"
 
     # Interaction configuration (VAD/barge-in handled by AI service)
@@ -317,13 +320,13 @@ class SessionConfig:
     silence_threshold_ms: int = 500
 
     # Model configuration
-    model: Optional[str] = None
+    model: str | None = None
     temperature: float = 0.7
-    max_tokens: Optional[int] = None
+    max_tokens: int | None = None
 
     # Custom instructions
-    system_prompt: Optional[str] = None
-    initial_context: Optional[str] = None
+    system_prompt: str | None = None
+    initial_context: str | None = None
 
 
 class AiDuplexBase:
@@ -369,9 +372,7 @@ class AiDuplexBase:
             ValueError: If frame size is invalid
         """
         if len(frame) != self._frame_size:
-            raise ValueError(
-                f"Invalid frame size: expected {self._frame_size}, got {len(frame)}"
-            )
+            raise ValueError(f"Invalid frame size: expected {self._frame_size}, got {len(frame)}")
 
     def create_session_config(self, **kwargs: Any) -> SessionConfig:
         """Create session configuration.
@@ -382,10 +383,7 @@ class AiDuplexBase:
         Returns:
             Session configuration object
         """
-        return SessionConfig(
-            sample_rate=self._sample_rate,
-            **kwargs
-        )
+        return SessionConfig(sample_rate=self._sample_rate, **kwargs)
 
     @property
     def last_receive_time(self) -> float:
@@ -412,7 +410,7 @@ class AiDuplexBase:
                     "AI audio backlog over limit, dropped oldest audio",
                     dropped_chunks=dropped,
                     dropped_total=queue.dropped_chunks,
-                    buffered_seconds=round(queue.buffered_seconds, 1)
+                    buffered_seconds=round(queue.buffered_seconds, 1),
                 )
             return
         try:
@@ -433,7 +431,7 @@ class AiDuplexBase:
         Args:
             event: Event to queue
         """
-        queue: Optional[asyncio.Queue[AiEvent]] = getattr(self, "_event_queue", None)
+        queue: asyncio.Queue[AiEvent] | None = getattr(self, "_event_queue", None)
         if queue is None:
             return
 
@@ -452,7 +450,7 @@ class AiDuplexBase:
             structlog.get_logger(__name__).warning(
                 "AI event queue full, dropped oldest event",
                 dropped_total=self._events_dropped,
-                queued_type=event.type.name
+                queued_type=event.type.name,
             )
         try:
             queue.put_nowait(event)

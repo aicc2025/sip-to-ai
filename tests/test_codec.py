@@ -11,7 +11,7 @@ class TestCodec:
     def test_g711_frame_size(self) -> None:
         """Test G.711 frame size conversion."""
         # 20ms frame at 8kHz = 160 samples = 320 bytes PCM16 = 160 bytes G.711
-        pcm16_8k = b'\x00' * 320  # 160 samples * 2 bytes
+        pcm16_8k = b"\x00" * 320  # 160 samples * 2 bytes
 
         # Convert to μ-law
         ulaw = convert_pcm16_to_g711(pcm16_8k, "ulaw")
@@ -23,7 +23,7 @@ class TestCodec:
 
     def test_invalid_encoding(self) -> None:
         """Test invalid encoding handling."""
-        data = b'\x00' * 160
+        data = b"\x00" * 160
 
         with pytest.raises(ValueError, match="Unsupported encoding"):
             convert_g711_to_pcm16(data, "invalid")  # type: ignore
@@ -33,7 +33,7 @@ class TestCodec:
 
     def test_empty_data(self) -> None:
         """Test handling of empty data."""
-        empty = b''
+        empty = b""
 
         ulaw_result = convert_pcm16_to_g711(empty, "ulaw")
         assert ulaw_result == empty

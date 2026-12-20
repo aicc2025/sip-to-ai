@@ -33,7 +33,7 @@ class RTPAudioBridge:
     # Gap without caller RTP before silence is generated (tolerates jitter)
     SILENCE_AFTER = 3 * FRAME_INTERVAL
 
-    def __init__(self, rtp_session: 'RTPSession', audio_adapter: 'AudioAdapter'):
+    def __init__(self, rtp_session: "RTPSession", audio_adapter: "AudioAdapter"):
         """Initialize audio bridge.
 
         Args:
@@ -66,16 +66,10 @@ class RTPAudioBridge:
         try:
             async with asyncio.TaskGroup() as tg:
                 # Uplink: RTP → AudioAdapter
-                self._tasks.append(tg.create_task(
-                    self._uplink_task(),
-                    name="audiobridge-uplink"
-                ))
+                self._tasks.append(tg.create_task(self._uplink_task(), name="audiobridge-uplink"))
 
                 # Downlink: AudioAdapter → RTP
-                self._tasks.append(tg.create_task(
-                    self._downlink_task(),
-                    name="audiobridge-downlink"
-                ))
+                self._tasks.append(tg.create_task(self._downlink_task(), name="audiobridge-downlink"))
 
                 logger.info("AudioBridge TaskGroup started")
 
@@ -85,15 +79,9 @@ class RTPAudioBridge:
 
         except* Exception as eg:
             # Unexpected exceptions
-            logger.error(
-                "AudioBridge TaskGroup exceptions",
-                count=len(eg.exceptions)
-            )
+            logger.error("AudioBridge TaskGroup exceptions", count=len(eg.exceptions))
             for exc in eg.exceptions:
-                logger.error(
-                    f"Exception: {type(exc).__name__}: {exc}",
-                    exc_info=exc
-                )
+                logger.error(f"Exception: {type(exc).__name__}: {exc}", exc_info=exc)
         finally:
             self._running = False
             self._tasks.clear()
@@ -101,7 +89,7 @@ class RTPAudioBridge:
                 "AudioBridge stopped",
                 uplink_frames=self._uplink_frames,
                 uplink_silence_frames=self._uplink_silence_frames,
-                downlink_frames=self._downlink_frames
+                downlink_frames=self._downlink_frames,
             )
 
     async def _uplink_task(self) -> None:
@@ -122,9 +110,7 @@ class RTPAudioBridge:
 
         try:
             while True:
-                pcm_data = await self.rtp.receive_frame(
-                    timeout=max(0.0, deadline - loop.time())
-                )
+                pcm_data = await self.rtp.receive_frame(timeout=max(0.0, deadline - loop.time()))
 
                 if pcm_data is None:
                     # No caller RTP in time: keep the AI fed with silence
@@ -140,10 +126,7 @@ class RTPAudioBridge:
                 else:
                     if in_silence:
                         in_silence = False
-                        logger.info(
-                            "Caller RTP resumed",
-                            silence_frames=self._uplink_silence_frames
-                        )
+                        logger.info("Caller RTP resumed", silence_frames=self._uplink_silence_frames)
                     deadline = loop.time() + self.SILENCE_AFTER
 
                 # Feed PCM16 @ 8kHz to AudioAdapter
@@ -155,9 +138,7 @@ class RTPAudioBridge:
                 # Periodic logging
                 if self._uplink_frames % 500 == 0:
                     logger.debug(
-                        "AudioBridge uplink stats",
-                        frames=self._uplink_frames,
-                        direction="RTP → AudioAdapter → AI"
+                        "AudioBridge uplink stats", frames=self._uplink_frames, direction="RTP → AudioAdapter → AI"
                     )
 
         except asyncio.CancelledError:
@@ -167,10 +148,7 @@ class RTPAudioBridge:
             logger.error("AudioBridge uplink error", error=str(e), exc_info=True)
             raise
         finally:
-            logger.info(
-                "AudioBridge uplink stopped",
-                frames_processed=self._uplink_frames
-            )
+            logger.info("AudioBridge uplink stopped", frames_processed=self._uplink_frames)
 
     async def _downlink_task(self) -> None:
         """Downlink: AI → AudioAdapter → RTP.
@@ -197,9 +175,7 @@ class RTPAudioBridge:
                 # Periodic logging
                 if self._downlink_frames % 500 == 0:
                     logger.debug(
-                        "AudioBridge downlink stats",
-                        frames=self._downlink_frames,
-                        direction="AI → AudioAdapter → RTP"
+                        "AudioBridge downlink stats", frames=self._downlink_frames, direction="AI → AudioAdapter → RTP"
                     )
 
         except asyncio.CancelledError:
@@ -209,10 +185,7 @@ class RTPAudioBridge:
             logger.error("AudioBridge downlink error", error=str(e), exc_info=True)
             raise
         finally:
-            logger.info(
-                "AudioBridge downlink stopped",
-                frames_sent=self._downlink_frames
-            )
+            logger.info("AudioBridge downlink stopped", frames_sent=self._downlink_frames)
 
     async def stop(self) -> None:
         """Stop the audio bridge and wait for its tasks to finish."""

@@ -18,7 +18,8 @@ import json
 import os
 import time
 import uuid
-from typing import Any, AsyncIterator, Dict, Optional
+from collections.abc import AsyncIterator
+from typing import Any
 
 import structlog
 import websockets
@@ -33,11 +34,11 @@ class GrokVoiceClient(AiDuplexBase):
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
+        api_key: str | None = None,
         model: str = "grok-voice-3.0",
         voice: str = "eve",
         instructions: str = "You are a helpful assistant.",
-        greeting: Optional[str] = None,
+        greeting: str | None = None,
         ws_endpoint: str = "wss://api.x.ai/v1/realtime",
     ) -> None:
         """Initialize Grok Voice client.
@@ -65,7 +66,7 @@ class GrokVoiceClient(AiDuplexBase):
         self._voice = voice
         self._instructions = instructions
         self._greeting = greeting
-        self._ws: Optional[ClientConnection] = None
+        self._ws: ClientConnection | None = None
         self._ws_url = ws_endpoint
 
         # Audio never blocks the WebSocket reader (see AudioChunkQueue)
@@ -76,7 +77,7 @@ class GrokVoiceClient(AiDuplexBase):
         self._stop_event = asyncio.Event()
         self._session_created_event = asyncio.Event()
         self._session_updated_event = asyncio.Event()
-        self._message_handler_task: Optional[asyncio.Task[None]] = None
+        self._message_handler_task: asyncio.Task[None] | None = None
 
         self._audio_frames_sent = 0
         self._audio_chunks_received = 0
@@ -109,7 +110,7 @@ class GrokVoiceClient(AiDuplexBase):
         if self._audio_frames_sent % 50 == 0:
             self._logger.info("📤 Sent audio frames to Grok", frames=self._audio_frames_sent)
 
-    async def _process_message(self, data: Dict[str, Any]) -> None:
+    async def _process_message(self, data: dict[str, Any]) -> None:
         """Dispatch a single Grok server event."""
         msg_type = data.get("type")
         self._logger.debug("Received Grok event", msg_type=msg_type)
@@ -381,7 +382,7 @@ class GrokVoiceClient(AiDuplexBase):
                 self._logger.error("Grok event stream error", error=str(e))
                 break
 
-    async def update_session(self, config: Dict[str, Any]) -> None:
+    async def update_session(self, config: dict[str, Any]) -> None:
         """Send a session.update with the given config payload."""
         if not self._connected or not self._ws:
             raise ConnectionError("Not connected")
@@ -397,7 +398,7 @@ class GrokVoiceClient(AiDuplexBase):
             pong_waiter = await self._ws.ping()
             await asyncio.wait_for(pong_waiter, timeout=5.0)
             return True
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return False
 
     async def reconnect(self) -> None:

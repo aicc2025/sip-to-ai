@@ -125,16 +125,20 @@ class TestOpenAITranscriptEvents:
 
     async def test_session_updated_reads_ga_transcription_field(self, client_and_logs) -> None:
         client, messages = client_and_logs
-        await client._process_message({
-            "type": "session.updated",
-            "session": {"audio": {"input": {"transcription": {"model": "gpt-live-transcribe"}}}},
-        })
+        await client._process_message(
+            {
+                "type": "session.updated",
+                "session": {"audio": {"input": {"transcription": {"model": "gpt-live-transcribe"}}}},
+            }
+        )
         assert "Session updated - input transcription: {'model': 'gpt-live-transcribe'}" in messages
 
     async def test_session_updated_falls_back_to_beta_field(self, client_and_logs) -> None:
         client, messages = client_and_logs
-        await client._process_message({
-            "type": "session.updated",
-            "session": {"input_audio_transcription": {"model": "gpt-live-transcribe"}},
-        })
+        await client._process_message(
+            {
+                "type": "session.updated",
+                "session": {"input_audio_transcription": {"model": "gpt-live-transcribe"}},
+            }
+        )
         assert "Session updated - input transcription: {'model': 'gpt-live-transcribe'}" in messages

@@ -8,7 +8,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 
@@ -20,6 +20,7 @@ logger = structlog.get_logger(__name__)
 
 class SIPMethod(Enum):
     """Supported SIP methods."""
+
     INVITE = "INVITE"
     ACK = "ACK"
     BYE = "BYE"
@@ -29,6 +30,7 @@ class SIPMethod(Enum):
 
 class SIPMessageType(Enum):
     """SIP message type."""
+
     REQUEST = "REQUEST"
     RESPONSE = "RESPONSE"
 
@@ -41,10 +43,10 @@ class SIPMessage:
     """
 
     raw: bytes = b""
-    message_type: Optional[SIPMessageType] = None
+    message_type: SIPMessageType | None = None
 
     # Request fields
-    method: Optional[SIPMethod] = None
+    method: SIPMethod | None = None
     # Request method as received (also set for methods not in SIPMethod)
     method_name: str = ""
     request_uri: str = ""
@@ -77,13 +79,13 @@ class SIPMessage:
             # Split headers and body
             if b"\r\n\r\n" in data:
                 headers_data, body_data = data.split(b"\r\n\r\n", 1)
-                self.body = body_data.decode('utf-8', errors='ignore')
+                self.body = body_data.decode("utf-8", errors="ignore")
             else:
                 headers_data = data
                 self.body = ""
 
             # Parse headers
-            lines = headers_data.decode('utf-8', errors='ignore').split('\r\n')
+            lines = headers_data.decode("utf-8", errors="ignore").split("\r\n")
             if not lines:
                 raise ValueError("Empty SIP message")
 
@@ -92,7 +94,7 @@ class SIPMessage:
             if first_line.startswith("SIP/"):
                 # Response: SIP/2.0 200 OK
                 self.message_type = SIPMessageType.RESPONSE
-                parts = first_line.split(' ', 2)
+                parts = first_line.split(" ", 2)
                 if len(parts) >= 2:
                     self.status_code = int(parts[1])
                 if len(parts) >= 3:
@@ -100,7 +102,7 @@ class SIPMessage:
             else:
                 # Request: INVITE sip:user@host SIP/2.0
                 self.message_type = SIPMessageType.REQUEST
-                parts = first_line.split(' ')
+                parts = first_line.split(" ")
                 if len(parts) >= 2:
                     self.method_name = parts[0]
                     try:
@@ -112,9 +114,9 @@ class SIPMessage:
 
             # Parse headers
             for line in lines[1:]:
-                if ':' not in line:
+                if ":" not in line:
                     continue
-                header, value = line.split(':', 1)
+                header, value = line.split(":", 1)
                 header = header.strip()
                 value = value.strip()
 
@@ -133,24 +135,21 @@ class SIPMessage:
                 self.headers["Via"] = []
 
             # Extract address
-            parts = value.split(';')
+            parts = value.split(";")
             via_info = parts[0].split()
             if len(via_info) >= 2:
                 address_port = via_info[1]
-                if ':' in address_port:
-                    addr, port = address_port.rsplit(':', 1)
+                if ":" in address_port:
+                    addr, port = address_port.rsplit(":", 1)
                 else:
                     addr, port = address_port, "5060"
 
-                via_dict = {
-                    "type": via_info[0],
-                    "address": (addr, port)
-                }
+                via_dict = {"type": via_info[0], "address": (addr, port)}
 
                 # Extract parameters (branch, etc.)
                 for param in parts[1:]:
-                    if '=' in param:
-                        k, v = param.split('=', 1)
+                    if "=" in param:
+                        k, v = param.split("=", 1)
                         via_dict[k.strip()] = v.strip()
 
                 self.headers["Via"].append(via_dict)
@@ -162,7 +161,7 @@ class SIPMessage:
                 value, tag = value.split(";tag=", 1)
 
             # Extract address
-            match = re.search(r'<sip:([^>]+)>', value)
+            match = re.search(r"<sip:([^>]+)>", value)
             if match:
                 address = match.group(1)
             else:
@@ -170,14 +169,14 @@ class SIPMessage:
                 address = value.replace("sip:", "")
 
             # Extract number and host
-            if '@' in address:
-                number, host = address.split('@', 1)
+            if "@" in address:
+                number, host = address.split("@", 1)
             else:
                 number = ""
                 host = address
 
             # Extract display name
-            display_name = re.sub(r'<.*>', '', value).strip().strip('"')
+            display_name = re.sub(r"<.*>", "", value).strip().strip('"')
 
             self.headers[header] = {
                 "raw": value,
@@ -185,7 +184,7 @@ class SIPMessage:
                 "address": address,
                 "number": number,
                 "host": host,
-                "display_name": display_name
+                "display_name": display_name,
             }
 
         elif header == "Call-ID":
@@ -195,14 +194,11 @@ class SIPMessage:
             # CSeq: 1 INVITE
             parts = value.split()
             if len(parts) >= 2:
-                self.headers[header] = {
-                    "number": int(parts[0]),
-                    "method": parts[1]
-                }
+                self.headers[header] = {"number": int(parts[0]), "method": parts[1]}
 
         elif header == "Contact":
             # Contact: <sip:alice@192.168.1.100:5060>
-            match = re.search(r'<sip:([^>]+)>', value)
+            match = re.search(r"<sip:([^>]+)>", value)
             if match:
                 self.headers[header] = match.group(1)
             else:
@@ -232,7 +228,7 @@ class SIPDialog:
     contact: str = ""
 
     @classmethod
-    def from_invite(cls, invite: SIPMessage, local_uri: str) -> 'SIPDialog':
+    def from_invite(cls, invite: SIPMessage, local_uri: str) -> "SIPDialog":
         """Create dialog from INVITE request."""
         return cls(
             call_id=invite.headers.get("Call-ID", ""),
@@ -240,7 +236,7 @@ class SIPDialog:
             remote_tag=invite.headers.get("From", {}).get("tag", ""),
             local_uri=local_uri,
             remote_uri=invite.headers.get("From", {}).get("address", ""),
-            contact=local_uri
+            contact=local_uri,
         )
 
     def build_response(self, status_code: int, status_text: str, sdp_body: str = "") -> bytes:
@@ -281,7 +277,7 @@ class SIPDialog:
         if sdp_body:
             lines.append(sdp_body)
 
-        return '\r\n'.join(lines).encode('utf-8')
+        return "\r\n".join(lines).encode("utf-8")
 
     def build_request(self, method: SIPMethod, request_uri: str) -> bytes:
         """Build SIP request message.
@@ -311,20 +307,20 @@ class SIPDialog:
 
         self.cseq += 1
 
-        return '\r\n'.join(lines).encode('utf-8')
+        return "\r\n".join(lines).encode("utf-8")
 
 
 class SIPProtocol(asyncio.DatagramProtocol):
     """Asyncio datagram protocol for SIP."""
 
-    def __init__(self, server: 'AsyncSIPServer'):
+    def __init__(self, server: "AsyncSIPServer"):
         """Initialize SIP protocol.
 
         Args:
             server: Parent SIP server
         """
         self.server = server
-        self.transport: Optional[asyncio.DatagramTransport] = None
+        self.transport: asyncio.DatagramTransport | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         """Called when UDP socket is ready."""
@@ -346,8 +342,7 @@ class SIPProtocol(asyncio.DatagramProtocol):
 
             # Handle in async context with exception tracking
             task = asyncio.create_task(
-                self.server.handle_message(msg, addr),
-                name=f"sip-msg-{msg.method_name or 'response'}"
+                self.server.handle_message(msg, addr), name=f"sip-msg-{msg.method_name or 'response'}"
             )
             task.add_done_callback(self._handle_message_task_done)
 
@@ -369,10 +364,7 @@ class SIPProtocol(asyncio.DatagramProtocol):
         except Exception as e:
             # Unexpected exception - log it (double safety check)
             logger.error(
-                "Unhandled exception in message handler task",
-                error=str(e),
-                exc_info=e,
-                task_name=task.get_name()
+                "Unhandled exception in message handler task", error=str(e), exc_info=e, task_name=task.get_name()
             )
 
     def error_received(self, exc: Exception) -> None:

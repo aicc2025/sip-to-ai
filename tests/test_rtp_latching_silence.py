@@ -64,14 +64,10 @@ class TestSymmetricRtp:
         assert session.config.payload_type == 8
 
     async def test_pcma_payload_is_decoded_with_alaw(self) -> None:
-        session = RTPSession(
-            local_port=40014, remote_addr=REAL_ADDR, config=RTPConfig(payload_type=8)
-        )
+        session = RTPSession(local_port=40014, remote_addr=REAL_ADDR, config=RTPConfig(payload_type=8))
         protocol = RTPProtocol(session)
         payload = b"\x55" * 160
-        protocol.datagram_received(
-            RTPPacket.build(payload=payload, seq=1, timestamp=0, ssrc=1, pt=8), REAL_ADDR
-        )
+        protocol.datagram_received(RTPPacket.build(payload=payload, seq=1, timestamp=0, ssrc=1, pt=8), REAL_ADDR)
         assert session.rx_queue.get_nowait() == G711Codec().decode_pcma(payload)
 
     async def test_send_loop_uses_latched_address(self) -> None:
@@ -189,10 +185,7 @@ class TestLatchingRules:
 
         # Latched source silent for > LATCH_MOVE_SILENCE: new steady source takes over
         t2 = t + 0.64 + RTPSession.LATCH_MOVE_SILENCE
-        results = [
-            session.observe_source(new, 2, now=t2 + i * 0.02)
-            for i in range(RTPSession.LATCH_MOVE_PACKETS)
-        ]
+        results = [session.observe_source(new, 2, now=t2 + i * 0.02) for i in range(RTPSession.LATCH_MOVE_PACKETS)]
         assert results[-1] and not any(results[:-1])
         assert session.remote_addr == new
 

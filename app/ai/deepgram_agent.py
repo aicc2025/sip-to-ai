@@ -10,10 +10,13 @@ API Documentation:
 - Protocol: JSON + binary audio chunks
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Optional
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any
 
 import structlog
 import websockets
@@ -50,19 +53,19 @@ def build_settings(
     speak_model: str,
     llm_model: str,
     instructions: str,
-    greeting: Optional[str] = None,
+    greeting: str | None = None,
     speak_provider: str = "deepgram",
-    eot_threshold: Optional[float] = None,
-    eager_eot_threshold: Optional[float] = None,
-    eot_timeout_ms: Optional[int] = None,
-    speak_speed: Optional[float] = None,
-) -> Dict[str, Any]:
+    eot_threshold: float | None = None,
+    eager_eot_threshold: float | None = None,
+    eot_timeout_ms: int | None = None,
+    speak_speed: float | None = None,
+) -> dict[str, Any]:
     """Build the Voice Agent ``Settings`` message (pure, no I/O).
 
     Optional Flux turn-detection knobs are only sent when set and only for Flux
     listen models; ``speak_speed`` only when set.
     """
-    listen_provider: Dict[str, Any] = {
+    listen_provider: dict[str, Any] = {
         "type": "deepgram",
         "version": provider_version(listen_model),
         "model": listen_model,
@@ -77,7 +80,7 @@ def build_settings(
     else:
         listen_provider["language"] = LISTEN_LANGUAGE
 
-    speak_prov: Dict[str, Any] = {
+    speak_prov: dict[str, Any] = {
         "type": "deepgram",
         "version": provider_version(speak_model),
         "model": speak_model,
@@ -85,7 +88,7 @@ def build_settings(
     if speak_speed is not None:
         speak_prov["speed"] = speak_speed
 
-    agent_config: Dict[str, Any] = {
+    agent_config: dict[str, Any] = {
         "listen": {"provider": listen_provider},
         "think": {
             "provider": {"type": "open_ai", "model": llm_model},
@@ -127,7 +130,7 @@ class DeepgramAgentClient(AiDuplexBase):
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
+        api_key: str | None = None,
         sample_rate: int = 8000,
         frame_ms: int = 20,
         audio_format: str = "mulaw",
@@ -135,14 +138,14 @@ class DeepgramAgentClient(AiDuplexBase):
         speak_model: str = "flux-kit-en",
         llm_model: str = "gpt-4o-mini",
         instructions: str = "You are a helpful voice assistant.",
-        greeting: Optional[str] = None,
+        greeting: str | None = None,
         speak_provider: str = "deepgram",
-        sixtydb_api_key: Optional[str] = None,
-        sixtydb_voice_id: Optional[str] = None,
-        eot_threshold: Optional[float] = None,
-        eager_eot_threshold: Optional[float] = None,
-        eot_timeout_ms: Optional[int] = None,
-        speak_speed: Optional[float] = None,
+        sixtydb_api_key: str | None = None,
+        sixtydb_voice_id: str | None = None,
+        eot_threshold: float | None = None,
+        eager_eot_threshold: float | None = None,
+        eot_timeout_ms: int | None = None,
+        speak_speed: float | None = None,
         barge_in: bool = True,
     ) -> None:
         """Initialize Deepgram Voice Agent client.
@@ -194,7 +197,7 @@ class DeepgramAgentClient(AiDuplexBase):
 
         # Speak provider: "deepgram" (built-in Deepgram TTS) or "60db" (external voice).
         self._speak_provider = speak_provider
-        self._sixtydb: Optional["SixtyDBTTSClient"] = None
+        self._sixtydb: SixtyDBTTSClient | None = None
         if self._speak_provider == "60db":
             if not sixtydb_api_key:
                 raise ValueError("60db API key is required when speak_provider='60db'")
@@ -214,7 +217,7 @@ class DeepgramAgentClient(AiDuplexBase):
             self._frame_size = (sample_rate * frame_ms) // 1000  # mulaw = 1 byte per sample
 
         self._ws_url = "wss://agent.deepgram.com/v1/agent/converse"
-        self._ws: Optional[ClientConnection] = None
+        self._ws: ClientConnection | None = None
 
         # Event queues (same pattern as OpenAI client)
         # Audio never blocks the WebSocket reader (see AudioChunkQueue)
@@ -222,7 +225,7 @@ class DeepgramAgentClient(AiDuplexBase):
         self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
 
         # Background task for receiving messages
-        self._receive_task: Optional[asyncio.Task[None]] = None
+        self._receive_task: asyncio.Task[None] | None = None
 
         # Settings ready flag - wait for SettingsApplied before sending audio
         self._settings_ready = asyncio.Event()
@@ -246,7 +249,7 @@ class DeepgramAgentClient(AiDuplexBase):
         self._agent_audio_chunks = 0
 
         # KeepAlive task - send periodic KeepAlive messages
-        self._keepalive_task: Optional[asyncio.Task[None]] = None
+        self._keepalive_task: asyncio.Task[None] | None = None
 
         self._logger = structlog.get_logger(__name__)
 
@@ -282,17 +285,11 @@ class DeepgramAgentClient(AiDuplexBase):
             await self._send_session_config()
 
             # Start background task to receive messages
-            self._receive_task = asyncio.create_task(
-                self._receive_messages(),
-                name="deepgram-receive"
-            )
+            self._receive_task = asyncio.create_task(self._receive_messages(), name="deepgram-receive")
             self._logger.info("Started background message receiver task")
 
             # Start KeepAlive task to prevent connection timeout
-            self._keepalive_task = asyncio.create_task(
-                self._send_keepalive(),
-                name="deepgram-keepalive"
-            )
+            self._keepalive_task = asyncio.create_task(self._send_keepalive(), name="deepgram-keepalive")
             self._logger.info("Started KeepAlive task")
 
             # If 60db is the voice, connect it and have IT speak the greeting.
@@ -309,15 +306,10 @@ class DeepgramAgentClient(AiDuplexBase):
             # caller audio would be dropped forever (issue #6 deadlock).
             if not self._greeting:
                 self._received_first_audio = True
-                self._logger.info(
-                    "No greeting configured - enabling caller audio immediately"
-                )
+                self._logger.info("No greeting configured - enabling caller audio immediately")
 
             # Emit connected event
-            self._emit_event(AiEvent(
-                type=AiEventType.CONNECTED,
-                data={"status": "connected"}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.CONNECTED, data={"status": "connected"}))
 
         except websockets.exceptions.InvalidStatus as e:
             # Handshake rejected by Deepgram. Turn the cryptic InvalidStatus into
@@ -333,22 +325,16 @@ class DeepgramAgentClient(AiDuplexBase):
             else:
                 msg = f"Deepgram rejected the connection (HTTP {status})"
             self._logger.error(msg)
-            self._emit_event(AiEvent(
-                type=AiEventType.ERROR,
-                data={"error": msg, "status": status}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": msg, "status": status}))
             raise ConnectionError(msg) from e
 
         except Exception as e:
             self._connected = False
             self._logger.error("Failed to connect to Deepgram", error=describe_error(e))
-            self._emit_event(AiEvent(
-                type=AiEventType.ERROR,
-                data={"error": describe_error(e)}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": describe_error(e)}))
             raise
 
-    def _build_settings(self) -> Dict[str, Any]:
+    def _build_settings(self) -> dict[str, Any]:
         """Settings message for this client's configuration."""
         return build_settings(
             audio_format=self._audio_format,
@@ -368,11 +354,7 @@ class DeepgramAgentClient(AiDuplexBase):
     @property
     def _half_duplex(self) -> bool:
         """True when caller frames must be dropped while the agent speaks."""
-        return (
-            self._speak_provider == "60db"
-            or not is_flux_model(self._listen_model)
-            or not self._barge_in
-        )
+        return self._speak_provider == "60db" or not is_flux_model(self._listen_model) or not self._barge_in
 
     async def _send_session_config(self) -> None:
         """Send session configuration to Deepgram."""
@@ -386,7 +368,7 @@ class DeepgramAgentClient(AiDuplexBase):
             "Sent Settings to Deepgram",
             listen_model=self._listen_model,
             speak_model=self._speak_model,
-            llm_model=self._llm_model
+            llm_model=self._llm_model,
         )
 
     async def close(self) -> None:
@@ -425,10 +407,7 @@ class DeepgramAgentClient(AiDuplexBase):
             await self._ws.close()
             self._ws = None
 
-            self._emit_event(AiEvent(
-                type=AiEventType.DISCONNECTED,
-                data={"status": "disconnected"}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"}))
 
         except Exception as e:
             self._logger.error("Error during disconnect", error=str(e))
@@ -449,7 +428,7 @@ class DeepgramAgentClient(AiDuplexBase):
         if not self._settings_ready.is_set():
             try:
                 await asyncio.wait_for(self._settings_ready.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._drop_caller_frame("settings_timeout")
                 self._logger.error("Timeout waiting for SettingsApplied")
                 return
@@ -492,6 +471,7 @@ class DeepgramAgentClient(AiDuplexBase):
 
             # Convert PCM16 → mulaw
             from app.utils.codec import Codec
+
             mulaw_chunk = Codec.pcm16_to_ulaw(frame_20ms)
 
             # Send raw binary audio (μ-law bytes) directly to Deepgram
@@ -512,10 +492,7 @@ class DeepgramAgentClient(AiDuplexBase):
 
         except Exception as e:
             self._logger.error("Failed to send audio", error=str(e))
-            self._emit_event(AiEvent(
-                type=AiEventType.ERROR,
-                data={"error": f"Send audio failed: {e}"}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": f"Send audio failed: {e}"}))
 
     def _drop_caller_frame(self, reason: str) -> None:
         """Count a dropped caller frame and log it (throttled) for diagnosis.
@@ -525,10 +502,7 @@ class DeepgramAgentClient(AiDuplexBase):
         drop is now counted and surfaced.
         """
         self._caller_frames_dropped += 1
-        if (
-            self._caller_frames_dropped == 1
-            or self._caller_frames_dropped % self._DIAG_LOG_EVERY == 0
-        ):
+        if self._caller_frames_dropped == 1 or self._caller_frames_dropped % self._DIAG_LOG_EVERY == 0:
             self._logger.info(
                 "Caller audio frame dropped",
                 reason=reason,
@@ -577,10 +551,7 @@ class DeepgramAgentClient(AiDuplexBase):
         except websockets.exceptions.ConnectionClosed:
             self._logger.info("Deepgram connection closed")
             self._connected = False
-            event = AiEvent(
-                type=AiEventType.DISCONNECTED,
-                data={"status": "disconnected"}
-            )
+            event = AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"})
             self._emit_event(event)
             try:
                 self._audio_queue.put_nowait(b"")
@@ -588,10 +559,7 @@ class DeepgramAgentClient(AiDuplexBase):
                 pass
         except Exception as e:
             self._logger.error("Error receiving messages", error=str(e))
-            self._emit_event(AiEvent(
-                type=AiEventType.ERROR,
-                data={"error": str(e)}
-            ))
+            self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": str(e)}))
 
     async def _handle_binary_audio(self, audio_data: bytes) -> None:
         """Handle binary (mu-law) audio message produced by Deepgram's own TTS.
@@ -637,10 +605,7 @@ class DeepgramAgentClient(AiDuplexBase):
 
         # Outbound diagnostics (issue #6): make the AI→caller path observable.
         self._agent_audio_chunks += 1
-        if (
-            self._agent_audio_chunks == 1
-            or self._agent_audio_chunks % self._DIAG_LOG_EVERY == 0
-        ):
+        if self._agent_audio_chunks == 1 or self._agent_audio_chunks % self._DIAG_LOG_EVERY == 0:
             self._logger.info(
                 "Agent audio queued for caller",
                 chunks=self._agent_audio_chunks,
@@ -677,16 +642,10 @@ class DeepgramAgentClient(AiDuplexBase):
                 # the bridge flushes queued audio via the BARGE_IN event below.
                 if self._speak_provider != "60db":
                     self._agent_speaking = False
-                self._emit_event(AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "user_started_speaking"}
-                ))
+                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "user_started_speaking"}))
 
             elif msg_type == "AgentStartedSpeaking":
-                self._emit_event(AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "agent_started_speaking"}
-                ))
+                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "agent_started_speaking"}))
 
             elif msg_type == "AgentAudioDone":
                 # When 60db is the voice, Deepgram's own audio is ignored, so its
@@ -698,23 +657,13 @@ class DeepgramAgentClient(AiDuplexBase):
                     # the 2 s tail after the last greeting audio.
                     self._greeting_pending = False
                     self._greeting_guard_until = self._last_agent_audio_time + 2.0
-                self._emit_event(AiEvent(
-                    type=AiEventType.TRANSCRIPT_FINAL,
-                    data={"event": "agent_audio_done"}
-                ))
+                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"event": "agent_audio_done"}))
 
             elif msg_type == "Error":
                 error_msg = data.get("message", "Unknown error")
                 error_code = data.get("code", "unknown")
-                self._logger.error(
-                    "Deepgram error",
-                    error=error_msg,
-                    code=error_code
-                )
-                self._emit_event(AiEvent(
-                    type=AiEventType.ERROR,
-                    data={"error": error_msg, "code": error_code}
-                ))
+                self._logger.error("Deepgram error", error=error_msg, code=error_code)
+                self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": error_msg, "code": error_code}))
 
             elif msg_type == "SettingsApplied":
                 self._settings_ready.set()
@@ -771,7 +720,7 @@ class DeepgramAgentClient(AiDuplexBase):
                 self._logger.error("Event stream error", error=str(e))
                 break
 
-    async def update_session(self, config: Dict[str, Any]) -> None:
+    async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
         Args:
@@ -780,10 +729,7 @@ class DeepgramAgentClient(AiDuplexBase):
         if not self._connected or not self._ws:
             raise ConnectionError("Not connected")
 
-        message = {
-            "type": "Settings",
-            **config
-        }
+        message = {"type": "Settings", **config}
 
         await self._ws.send(json.dumps(message))
         self._logger.info("Session updated")
@@ -801,7 +747,7 @@ class DeepgramAgentClient(AiDuplexBase):
             pong_waiter = await self._ws.ping()
             await asyncio.wait_for(pong_waiter, timeout=5.0)
             return True
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return False
 
     async def reconnect(self) -> None:

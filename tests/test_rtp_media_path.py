@@ -21,9 +21,7 @@ class TestInboundRtpDecode:
         protocol = RTPProtocol(session)
 
         ulaw_payload = b"\xff" * 160  # 20ms G.711 @ 8kHz
-        packet = RTPPacket.build(
-            payload=ulaw_payload, seq=1, timestamp=0, ssrc=123, pt=0
-        )
+        packet = RTPPacket.build(payload=ulaw_payload, seq=1, timestamp=0, ssrc=123, pt=0)
 
         protocol.datagram_received(packet, ("127.0.0.1", 5004))
 

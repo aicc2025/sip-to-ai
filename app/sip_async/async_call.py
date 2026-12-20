@@ -6,7 +6,7 @@ Manages a single SIP call with RTP session, audio bridge, and AI integration.
 import asyncio
 import contextlib
 import random
-from typing import TYPE_CHECKING, Optional, cast
+from typing import TYPE_CHECKING, cast
 
 import structlog
 
@@ -69,10 +69,10 @@ class AsyncCall:
     def __init__(
         self,
         invite: SIPMessage,
-        sip_server: 'AsyncSIPServer',
+        sip_server: "AsyncSIPServer",
         local_ip: str,
         local_rtp_port: int,
-        ai_connect_timeout: Optional[float] = None
+        ai_connect_timeout: float | None = None,
     ):
         """Initialize call from INVITE request.
 
@@ -121,13 +121,13 @@ class AsyncCall:
         self.call_id = self.dialog.call_id
 
         # Components (set by caller)
-        self.rtp_session: Optional[RTPSession] = None
-        self.audio_adapter: Optional['AudioAdapter'] = None
-        self.audio_bridge: Optional[RTPAudioBridge] = None
-        self.call_session: Optional['CallSession'] = None  # AI session
+        self.rtp_session: RTPSession | None = None
+        self.audio_adapter: AudioAdapter | None = None
+        self.audio_bridge: RTPAudioBridge | None = None
+        self.call_session: CallSession | None = None  # AI session
 
         self._running = False
-        self._session_task: Optional[asyncio.Task[None]] = None
+        self._session_task: asyncio.Task[None] | None = None
 
         # Teardown state
         self._stop_requested = asyncio.Event()
@@ -138,14 +138,14 @@ class AsyncCall:
 
         # INVITE transaction state and responses resent on retransmission
         self.state = STATE_EARLY
-        self._last_provisional: Optional[bytes] = None
-        self._final_response: Optional[bytes] = None
-        self._last_200_ok: Optional[bytes] = None
+        self._last_provisional: bytes | None = None
+        self._final_response: bytes | None = None
+        self._last_200_ok: bytes | None = None
         self._ack_received = asyncio.Event()
-        self._error_retransmit_task: Optional[asyncio.Task[bool]] = None
+        self._error_retransmit_task: asyncio.Task[bool] | None = None
 
     @staticmethod
-    def _sending_allowed(direction: str, remote_ip: Optional[str]) -> bool:
+    def _sending_allowed(direction: str, remote_ip: str | None) -> bool:
         """Return True if RTP may be sent for an answer direction and remote address."""
         return direction in _SENDING_DIRECTIONS and remote_ip != "0.0.0.0"
 
@@ -160,11 +160,7 @@ class AsyncCall:
         """CSeq number of the initial INVITE."""
         return int((self.invite.headers.get("CSeq") or {}).get("number", 0))
 
-    async def setup(
-        self,
-        audio_adapter: 'AudioAdapter',
-        call_session: 'CallSession'
-    ) -> None:
+    async def setup(self, audio_adapter: "AudioAdapter", call_session: "CallSession") -> None:
         """Setup call components.
 
         Args:
@@ -175,7 +171,7 @@ class AsyncCall:
         self.rtp_session = RTPSession(
             local_port=self.local_rtp_port,
             remote_addr=self.remote_rtp_addr,
-            config=RTPConfig(payload_type=self.payload_type)
+            config=RTPConfig(payload_type=self.payload_type),
         )
         self.rtp_session.set_send_enabled(self.send_enabled)
 
@@ -191,7 +187,7 @@ class AsyncCall:
             call_id=self.call_id,
             local_rtp_port=self.local_rtp_port,
             remote_rtp_addr=self.remote_rtp_addr,
-            payload_type=self.payload_type
+            payload_type=self.payload_type,
         )
 
     def _build_sdp_answer(self) -> str:
@@ -202,7 +198,7 @@ class AsyncCall:
             session_id=self._sdp_session_id,
             session_version=self._sdp_version,
             payload_types=[self.payload_type],
-            direction=self.media_direction
+            direction=self.media_direction,
         )
 
     async def send_provisional(self) -> None:
@@ -230,11 +226,7 @@ class AsyncCall:
         # Send via SIP server
         await self.sip.send_message(response, self.invite.remote_addr)
 
-        logger.info(
-            "Call accepted - 200 OK sent",
-            call_id=self.call_id,
-            payload_type=self.payload_type
-        )
+        logger.info("Call accepted - 200 OK sent", call_id=self.call_id, payload_type=self.payload_type)
 
     async def reject(self, status_code: int, status_text: str) -> None:
         """Send a final error response to the initial INVITE (early state only).
@@ -253,14 +245,10 @@ class AsyncCall:
         self._final_response = response
         await self.sip.send_message(response, self.invite.remote_addr)
         logger.info(
-            "INVITE rejected - final response sent",
-            call_id=self.call_id,
-            status=status_code,
-            reason=status_text
+            "INVITE rejected - final response sent", call_id=self.call_id, status=status_code, reason=status_text
         )
         self._error_retransmit_task = asyncio.create_task(
-            self._retransmit_until_ack(response),
-            name=f"invite-error-retx-{self.call_id[:8]}"
+            self._retransmit_until_ack(response), name=f"invite-error-retx-{self.call_id[:8]}"
         )
 
     async def _retransmit_until_ack(self, response: bytes) -> bool:
@@ -364,10 +352,7 @@ class AsyncCall:
 
         if self.state == STATE_EARLY or self.state == STATE_TERMINATED:
             # No confirmed dialog yet: a second INVITE transaction is pending
-            await self.sip.send_message(
-                self._build_response(reinvite, 491, "Request Pending"),
-                addr
-            )
+            await self.sip.send_message(self._build_response(reinvite, 491, "Request Pending"), addr)
             return
 
         if reinvite.body.strip():
@@ -377,10 +362,7 @@ class AsyncCall:
 
             if payload_type is None:
                 logger.warning("re-INVITE without supported codec - rejecting", call_id=self.call_id)
-                await self.sip.send_message(
-                    self._build_response(reinvite, 488, "Not Acceptable Here"),
-                    addr
-                )
+                await self.sip.send_message(self._build_response(reinvite, 488, "Not Acceptable Here"), addr)
                 return
 
             # c=0.0.0.0 (RFC 2543 hold) keeps the current remote address
@@ -420,7 +402,7 @@ class AsyncCall:
             payload_type=self.payload_type,
             direction=self.media_direction,
             send_enabled=self.send_enabled,
-            changed=changed
+            changed=changed,
         )
 
     def _build_200_ok(self, sdp_body: str) -> bytes:
@@ -428,12 +410,7 @@ class AsyncCall:
         return self._build_response(self.invite, 200, "OK", sdp_body)
 
     def _build_response(
-        self,
-        request: SIPMessage,
-        status_code: int,
-        status_text: str,
-        sdp_body: str = "",
-        with_tag: bool = True
+        self, request: SIPMessage, status_code: int, status_text: str, sdp_body: str = "", with_tag: bool = True
     ) -> bytes:
         """Build a response to an INVITE of this dialog (initial or re-INVITE).
 
@@ -449,7 +426,7 @@ class AsyncCall:
                 via_line = f"{via['type']} {via['address'][0]}:{via['address'][1]}"
                 # Add parameters
                 for k, v in via.items():
-                    if k not in ('type', 'address'):
+                    if k not in ("type", "address"):
                         if v is not None:
                             via_line += f";{k}={v}"
                         else:
@@ -460,7 +437,7 @@ class AsyncCall:
         if "From" in request.headers:
             from_hdr = request.headers["From"]
             from_line = f"<sip:{from_hdr['address']}>"
-            if from_hdr.get('tag'):
+            if from_hdr.get("tag"):
                 from_line += f";tag={from_hdr['tag']}"
             lines.append(f"From: {from_line}")
 
@@ -491,7 +468,7 @@ class AsyncCall:
         lines.append("")  # Empty line before body
         lines.append(sdp_body)
 
-        return '\r\n'.join(lines).encode('utf-8')
+        return "\r\n".join(lines).encode("utf-8")
 
     async def run(self) -> None:
         """Connect the AI session, answer the call and run all call tasks.
@@ -514,7 +491,7 @@ class AsyncCall:
 
         self._running = True
         self._run_started = True
-        hangup_reason: Optional[str] = None
+        hangup_reason: str | None = None
 
         logger.info("Call starting", call_id=self.call_id)
 
@@ -538,34 +515,19 @@ class AsyncCall:
                 try:
                     async with asyncio.TaskGroup() as tg:
                         # RTP session
-                        tg.create_task(
-                            self.rtp_session.run(),
-                            name=f"rtp-{self.call_id[:8]}"
-                        )
+                        tg.create_task(self.rtp_session.run(), name=f"rtp-{self.call_id[:8]}")
 
                         # Audio bridge
-                        tg.create_task(
-                            self.audio_bridge.run(),
-                            name=f"bridge-{self.call_id[:8]}"
-                        )
+                        tg.create_task(self.audio_bridge.run(), name=f"bridge-{self.call_id[:8]}")
 
                         # AI session (ends the call when the AI session ends)
-                        self._session_task = tg.create_task(
-                            self._run_ai_session(),
-                            name=f"session-{self.call_id[:8]}"
-                        )
+                        self._session_task = tg.create_task(self._run_ai_session(), name=f"session-{self.call_id[:8]}")
 
                         # Stop watcher (ends the call on stop()/BYE)
-                        tg.create_task(
-                            self._wait_stop_requested(),
-                            name=f"stop-{self.call_id[:8]}"
-                        )
+                        tg.create_task(self._wait_stop_requested(), name=f"stop-{self.call_id[:8]}")
 
                         # 200 OK retransmission until ACK (ends the call without ACK)
-                        tg.create_task(
-                            self._wait_ack(),
-                            name=f"ack-{self.call_id[:8]}"
-                        )
+                        tg.create_task(self._wait_ack(), name=f"ack-{self.call_id[:8]}")
 
                         logger.info("Call TaskGroup started", call_id=self.call_id)
 
@@ -580,7 +542,7 @@ class AsyncCall:
                         call_id=self.call_id,
                         failed_port=port_error.port,
                         attempt=attempt + 1,
-                        max_retries=max_retries
+                        max_retries=max_retries,
                     )
 
                     if attempt < max_retries - 1:
@@ -592,17 +554,11 @@ class AsyncCall:
                         self.rtp_session.update_port(new_port)
                         self.local_rtp_port = new_port
 
-                        logger.info(
-                            "Retrying with new RTP port",
-                            call_id=self.call_id,
-                            new_port=new_port
-                        )
+                        logger.info("Retrying with new RTP port", call_id=self.call_id, new_port=new_port)
                     else:
                         # Max retries exceeded
                         logger.error(
-                            "Max RTP port bind retries exceeded",
-                            call_id=self.call_id,
-                            max_retries=max_retries
+                            "Max RTP port bind retries exceeded", call_id=self.call_id, max_retries=max_retries
                         )
                         should_continue = False
                         hangup_reason = "rtp port bind failed"
@@ -622,17 +578,9 @@ class AsyncCall:
 
                 except* Exception as eg:
                     # Unexpected exceptions
-                    logger.error(
-                        "Call TaskGroup exceptions",
-                        call_id=self.call_id,
-                        count=len(eg.exceptions)
-                    )
+                    logger.error("Call TaskGroup exceptions", call_id=self.call_id, count=len(eg.exceptions))
                     for exc in eg.exceptions:
-                        logger.error(
-                            f"Exception: {type(exc).__name__}: {exc}",
-                            call_id=self.call_id,
-                            exc_info=exc
-                        )
+                        logger.error(f"Exception: {type(exc).__name__}: {exc}", call_id=self.call_id, exc_info=exc)
                     if not self._stop_requested.is_set():
                         hangup_reason = "call failure"
                     should_continue = False
@@ -659,25 +607,13 @@ class AsyncCall:
             True if the AI session is connected and the call can be answered
         """
         assert self.call_session is not None
-        logger.info(
-            "Connecting AI session before answering",
-            call_id=self.call_id,
-            timeout=self.ai_connect_timeout
-        )
+        logger.info("Connecting AI session before answering", call_id=self.call_id, timeout=self.ai_connect_timeout)
 
-        connect_task = asyncio.create_task(
-            self.call_session.start(),
-            name=f"ai-connect-{self.call_id[:8]}"
-        )
-        stop_task = asyncio.create_task(
-            self._stop_requested.wait(),
-            name=f"ai-connect-stop-{self.call_id[:8]}"
-        )
+        connect_task = asyncio.create_task(self.call_session.start(), name=f"ai-connect-{self.call_id[:8]}")
+        stop_task = asyncio.create_task(self._stop_requested.wait(), name=f"ai-connect-stop-{self.call_id[:8]}")
         try:
             done, _ = await asyncio.wait(
-                {connect_task, stop_task},
-                timeout=self.ai_connect_timeout,
-                return_when=asyncio.FIRST_COMPLETED
+                {connect_task, stop_task}, timeout=self.ai_connect_timeout, return_when=asyncio.FIRST_COMPLETED
             )
         except asyncio.CancelledError:
             connect_task.cancel()
@@ -699,9 +635,7 @@ class AsyncCall:
                 logger.info("AI session connected - answering call", call_id=self.call_id)
                 return True
             logger.error(
-                "AI connection failed - rejecting call with 503",
-                call_id=self.call_id,
-                error=describe_error(error)
+                "AI connection failed - rejecting call with 503", call_id=self.call_id, error=describe_error(error)
             )
         else:
             connect_task.cancel()
@@ -710,7 +644,7 @@ class AsyncCall:
             logger.error(
                 "AI connection timed out - rejecting call with 503",
                 call_id=self.call_id,
-                timeout=self.ai_connect_timeout
+                timeout=self.ai_connect_timeout,
             )
 
         await self.reject(503, "Service Unavailable")
@@ -727,10 +661,7 @@ class AsyncCall:
         if self._last_200_ok is None:
             return
         if not await self._retransmit_until_ack(self._last_200_ok):
-            logger.warning(
-                "No ACK for 200 OK within 32s - ending call",
-                call_id=self.call_id
-            )
+            logger.warning("No ACK for 200 OK within 32s - ending call", call_id=self.call_id)
             raise CallTerminated("no ACK for 200 OK")
 
     async def _wait_stop_requested(self) -> None:
@@ -769,10 +700,7 @@ class AsyncCall:
 
         # Build and send BYE (to the caller's Contact if known)
         remote_target = self.invite.headers.get("Contact") or self.dialog.remote_uri
-        bye_msg = self.dialog.build_request(
-            method=SIPMethod.BYE,
-            request_uri=f"sip:{remote_target}"
-        )
+        bye_msg = self.dialog.build_request(method=SIPMethod.BYE, request_uri=f"sip:{remote_target}")
 
         await self.sip.send_message(bye_msg, self.invite.remote_addr)
 

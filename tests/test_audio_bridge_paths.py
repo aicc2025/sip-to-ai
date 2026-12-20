@@ -182,8 +182,11 @@ class TestConnectOverFakeWebSocket:
         """With no greeting, nothing produces 'first audio', so the gate must be
         opened at connect — otherwise caller audio deadlocks (issue #6)."""
         fake = FakeWebSocket(
-            responder=lambda m: (['{"type": "Welcome"}', '{"type": "SettingsApplied"}']
-                                 if isinstance(m, str) and '"Settings"' in m else [])
+            responder=lambda m: (
+                ['{"type": "Welcome"}', '{"type": "SettingsApplied"}']
+                if isinstance(m, str) and '"Settings"' in m
+                else []
+            )
         )
         patch_connect(monkeypatch, "app.ai.deepgram_agent", fake)
 

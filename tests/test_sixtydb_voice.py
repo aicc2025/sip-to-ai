@@ -23,6 +23,7 @@ class TestSpeakProviderConfig:
     def test_defaults_to_deepgram(self) -> None:
         with patch.dict(os.environ, {"AI_VENDOR": "deepgram"}, clear=False):
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.speak_provider == "deepgram"
 
@@ -35,6 +36,7 @@ class TestSpeakProviderConfig:
         }
         with patch.dict(os.environ, env, clear=False):
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.speak_provider == "60db"
             assert cfg_module.config.ai.sixtydb_api_key == "sk_live_test"
@@ -44,6 +46,7 @@ class TestSpeakProviderConfig:
         """An unknown SPEAK_PROVIDER must fail fast, not silently use Deepgram."""
         with patch.dict(os.environ, {"SPEAK_PROVIDER": "elevenlabs"}, clear=False):
             from app import config as cfg_module
+
             with pytest.raises(ValueError, match="SPEAK_PROVIDER"):
                 reload(cfg_module)
 
@@ -51,6 +54,7 @@ class TestSpeakProviderConfig:
         """Valid values are accepted regardless of case (e.g. '60DB')."""
         with patch.dict(os.environ, {"SPEAK_PROVIDER": "60DB"}, clear=False):
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.speak_provider == "60db"
 
@@ -60,11 +64,13 @@ class TestSixtyDBTTSClient:
 
     def test_missing_api_key_raises(self) -> None:
         from app.ai.sixtydb_tts import SixtyDBTTSClient
+
         with pytest.raises(ValueError):
             SixtyDBTTSClient(api_key="")
 
     def test_non_8k_rejected(self) -> None:
         from app.ai.sixtydb_tts import SixtyDBTTSClient
+
         with pytest.raises(ValueError):
             SixtyDBTTSClient(api_key="k", sample_rate=16000)
 
@@ -81,6 +87,7 @@ class TestSixtyDBTTSClient:
         client._ws = _FakeWS()  # type: ignore[assignment]
 
         import asyncio
+
         asyncio.run(client._send_create_context())
 
         payload = json.loads(sent[0])["create_context"]
@@ -101,11 +108,10 @@ class TestSixtyDBTTSClient:
         client = SixtyDBTTSClient(api_key="k", on_audio=_on_audio)
 
         raw = b"\xff\x7f\x00\x10"
-        msg = json.dumps(
-            {"audio_chunk": {"context_id": "c", "audioContent": base64.b64encode(raw).decode()}}
-        )
+        msg = json.dumps({"audio_chunk": {"context_id": "c", "audioContent": base64.b64encode(raw).decode()}})
 
         import asyncio
+
         asyncio.run(client._handle_message(msg))
         assert received == [raw]
 
@@ -114,6 +120,7 @@ class TestSixtyDBTTSClient:
 
         client = SixtyDBTTSClient(api_key="k")
         import asyncio
+
         asyncio.run(client._handle_message(json.dumps({"context_created": {"context_id": "c"}})))
         assert client._context_ready.is_set()
 
@@ -132,6 +139,7 @@ class TestSixtyDBTTSClient:
         client._connected = True
 
         import asyncio
+
         asyncio.run(client.speak("Hello world"))
 
         assert len(sent) == 2
@@ -156,6 +164,7 @@ class TestSixtyDBTTSClient:
         client._connected = True
 
         import asyncio
+
         asyncio.run(client.speak("   "))
         assert sent == []
 
@@ -165,6 +174,7 @@ class TestSixtyDBTTSClient:
 
         client = SixtyDBTTSClient(api_key="k")
         import asyncio
+
         asyncio.run(client.speak("hi"))  # _ws is None, _connected False
 
     def test_flush_completed_invokes_callback(self) -> None:
@@ -178,6 +188,7 @@ class TestSixtyDBTTSClient:
 
         client = SixtyDBTTSClient(api_key="k", on_flush_complete=_on_flush)
         import asyncio
+
         asyncio.run(client._handle_message(json.dumps({"flush_completed": {"context_id": "c"}})))
         assert flushed == [True]
 
@@ -187,6 +198,7 @@ class TestSixtyDBTTSClient:
 
         client = SixtyDBTTSClient(api_key="k")
         import asyncio
+
         asyncio.run(client._handle_message("not json"))  # must not raise
 
     def test_ws_url_override(self) -> None:
@@ -205,6 +217,7 @@ class TestDeepgramSpeakRouting:
 
     def _client(self):
         from app.ai.deepgram_agent import DeepgramAgentClient
+
         return DeepgramAgentClient(
             api_key="dg",
             speak_provider="60db",
@@ -214,6 +227,7 @@ class TestDeepgramSpeakRouting:
 
     def test_requires_sixtydb_key(self) -> None:
         from app.ai.deepgram_agent import DeepgramAgentClient
+
         with pytest.raises(ValueError):
             DeepgramAgentClient(api_key="dg", speak_provider="60db", sixtydb_api_key="")
 
@@ -225,6 +239,7 @@ class TestDeepgramSpeakRouting:
         """In 60db mode, Deepgram's own TTS audio must not be queued."""
         client = self._client()
         import asyncio
+
         asyncio.run(client._handle_binary_audio(b"\xff" * 160))
         assert client._audio_queue.empty()
 
@@ -246,6 +261,7 @@ class TestDeepgramSpeakRouting:
         )
         client._ws = _FakeWS()  # type: ignore[assignment]
         import asyncio
+
         asyncio.run(client._send_session_config())
         agent_cfg = json.loads(sent[0])["agent"]
         assert "greeting" not in agent_cfg
@@ -255,6 +271,7 @@ class TestDeepgramSpeakRouting:
         client = self._client()
         raw_ulaw = b"\xff\x7f\x00\x10"
         import asyncio
+
         asyncio.run(client._enqueue_agent_audio(raw_ulaw))
         queued = client._audio_queue.get_nowait()
         assert queued == Codec.ulaw_to_pcm16(raw_ulaw)
@@ -272,10 +289,9 @@ class TestDeepgramSpeakRouting:
                 spoken.append(text)
 
         client._sixtydb = _FakeTTS()  # type: ignore[assignment]
-        msg = json.dumps(
-            {"type": "ConversationText", "role": "assistant", "content": "Hi there!"}
-        )
+        msg = json.dumps({"type": "ConversationText", "role": "assistant", "content": "Hi there!"})
         import asyncio
+
         asyncio.run(client._handle_json_message(msg))
         assert spoken == ["Hi there!"]
 
@@ -290,10 +306,9 @@ class TestDeepgramSpeakRouting:
                 spoken.append(text)
 
         client._sixtydb = _FakeTTS()  # type: ignore[assignment]
-        msg = json.dumps(
-            {"type": "ConversationText", "role": "user", "content": "what time is it"}
-        )
+        msg = json.dumps({"type": "ConversationText", "role": "user", "content": "what time is it"})
         import asyncio
+
         asyncio.run(client._handle_json_message(msg))
         assert spoken == []
 
@@ -302,6 +317,7 @@ class TestDeepgramSpeakRouting:
         client = self._client()
         client._agent_speaking = True
         import asyncio
+
         asyncio.run(client._on_sixtydb_flush_done())
         assert client._agent_speaking is False
 
@@ -310,6 +326,7 @@ class TestDeepgramSpeakRouting:
         client = self._client()
         client._agent_speaking = True
         import asyncio
+
         asyncio.run(client._handle_json_message(json.dumps({"type": "AgentAudioDone"})))
         assert client._agent_speaking is True
 
@@ -319,6 +336,7 @@ class TestDefaultDeepgramPath:
 
     def _client(self, **kwargs):
         from app.ai.deepgram_agent import DeepgramAgentClient
+
         return DeepgramAgentClient(api_key="dg", **kwargs)
 
     def test_no_sixtydb_client_created(self) -> None:
@@ -328,6 +346,7 @@ class TestDefaultDeepgramPath:
         """Deepgram's own TTS audio is played in the default path."""
         client = self._client()
         import asyncio
+
         asyncio.run(client._handle_binary_audio(b"\xff\x7f\x00\x10"))
         assert not client._audio_queue.empty()
 
@@ -335,16 +354,16 @@ class TestDefaultDeepgramPath:
         client = self._client()
         client._agent_speaking = True
         import asyncio
+
         asyncio.run(client._handle_json_message(json.dumps({"type": "AgentAudioDone"})))
         assert client._agent_speaking is False
 
     def test_conversation_text_is_noop(self) -> None:
         """Without 60db, ConversationText must not raise or queue audio."""
         client = self._client()
-        msg = json.dumps(
-            {"type": "ConversationText", "role": "assistant", "content": "Hi"}
-        )
+        msg = json.dumps({"type": "ConversationText", "role": "assistant", "content": "Hi"})
         import asyncio
+
         asyncio.run(client._handle_json_message(msg))
         assert client._audio_queue.empty()
 
@@ -359,6 +378,7 @@ class TestDefaultDeepgramPath:
         client = self._client(greeting="Welcome!")
         client._ws = _FakeWS()  # type: ignore[assignment]
         import asyncio
+
         asyncio.run(client._send_session_config())
         agent_cfg = json.loads(sent[0])["agent"]
         assert agent_cfg["greeting"] == "Welcome!"

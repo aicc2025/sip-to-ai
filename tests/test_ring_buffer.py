@@ -1,6 +1,7 @@
 """Tests for ring buffer implementation."""
 
 import asyncio
+
 import pytest
 
 from app.utils.ring_buffer import RingBuffer, StreamBuffer
@@ -12,7 +13,7 @@ class TestRingBuffer:
     @pytest.mark.asyncio
     async def test_basic_operations(self, ring_buffer: RingBuffer, frame_size: int) -> None:
         """Test basic push/pop operations."""
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         # Test empty buffer
         assert await ring_buffer.is_empty()
@@ -35,17 +36,17 @@ class TestRingBuffer:
         """Test buffer capacity limits."""
         capacity = 3
         buffer = RingBuffer(capacity=capacity, frame_size=frame_size)
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         # Fill buffer
-        for i in range(capacity):
+        for _ in range(capacity):
             await buffer.push(frame)
 
         assert await buffer.size() == capacity
         assert await buffer.is_full()
 
         # Test overflow (should drop oldest)
-        new_frame = b'\x01' * frame_size
+        new_frame = b"\x01" * frame_size
         await buffer.push(new_frame)
         assert await buffer.size() == capacity
 
@@ -56,7 +57,7 @@ class TestRingBuffer:
     @pytest.mark.asyncio
     async def test_water_level(self, ring_buffer: RingBuffer, frame_size: int) -> None:
         """Test water level calculation."""
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         # Empty buffer
         assert await ring_buffer.get_water_level() == 0.0
@@ -74,7 +75,7 @@ class TestRingBuffer:
     @pytest.mark.asyncio
     async def test_peek(self, ring_buffer: RingBuffer, frame_size: int) -> None:
         """Test peek functionality."""
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         # Empty buffer
         assert await ring_buffer.peek() is None
@@ -94,7 +95,7 @@ class TestRingBuffer:
     @pytest.mark.asyncio
     async def test_clear(self, ring_buffer: RingBuffer, frame_size: int) -> None:
         """Test buffer clearing."""
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         # Add frames
         for _ in range(5):
@@ -108,7 +109,7 @@ class TestRingBuffer:
     @pytest.mark.asyncio
     async def test_invalid_frame_size(self, ring_buffer: RingBuffer, frame_size: int) -> None:
         """Test validation of frame size."""
-        wrong_frame = b'\x00' * (frame_size - 1)
+        wrong_frame = b"\x00" * (frame_size - 1)
 
         with pytest.raises(ValueError, match="Frame size"):
             await ring_buffer.push(wrong_frame)
@@ -117,15 +118,15 @@ class TestRingBuffer:
     async def test_concurrent_access(self, frame_size: int) -> None:
         """Test concurrent push/pop operations."""
         buffer = RingBuffer(capacity=100, frame_size=frame_size)
-        frame = b'\x00' * frame_size
+        frame = b"\x00" * frame_size
 
         async def producer() -> None:
-            for i in range(50):
+            for _ in range(50):
                 await buffer.push(frame)
                 await asyncio.sleep(0.001)
 
         async def consumer() -> None:
-            for i in range(50):
+            for _ in range(50):
                 await buffer.pop()
                 await asyncio.sleep(0.001)
 
@@ -144,7 +145,7 @@ class TestStreamBuffer:
     @pytest.mark.asyncio
     async def test_basic_streaming(self, stream_buffer: StreamBuffer) -> None:
         """Test basic send/receive operations."""
-        data = b'test data'
+        data = b"test data"
 
         # Send data
         await stream_buffer.send(data)
@@ -156,7 +157,7 @@ class TestStreamBuffer:
     @pytest.mark.asyncio
     async def test_nowait_operations(self, stream_buffer: StreamBuffer) -> None:
         """Test non-blocking operations."""
-        data = b'test data'
+        data = b"test data"
 
         # Empty buffer should raise QueueEmpty
         with pytest.raises(asyncio.QueueEmpty):
@@ -171,7 +172,7 @@ class TestStreamBuffer:
     async def test_buffer_capacity(self) -> None:
         """Test buffer capacity limits."""
         buffer = StreamBuffer(capacity=2)
-        data = b'test'
+        data = b"test"
 
         # Fill buffer
         buffer.send_nowait(data)
