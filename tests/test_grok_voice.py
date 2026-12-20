@@ -3,8 +3,6 @@
 import asyncio
 import base64
 import json
-import os
-from unittest.mock import patch
 
 import pytest
 import websockets
@@ -15,30 +13,24 @@ class TestGrokConfig:
     """Tests for Grok-related fields in AIConfig."""
 
     def test_grok_vendor_is_accepted(self) -> None:
-        """AI_VENDOR=grok should be accepted (not coerced to mock)."""
-        with patch.dict(os.environ, {"AI_VENDOR": "grok", "XAI_API_KEY": "x"}, clear=False):
-            # Re-import to pick up the new env
-            from importlib import reload
+        """AI_VENDOR=grok is accepted and selected."""
+        from app.config import load_config
 
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.vendor == "grok"
+        assert load_config({"AI_VENDOR": "grok", "XAI_API_KEY": "x"}).ai.vendor == "grok"
 
     def test_grok_defaults(self) -> None:
         """Grok config defaults match the spec."""
-        with patch.dict(os.environ, {"AI_VENDOR": "grok", "XAI_API_KEY": "x"}, clear=False):
-            from importlib import reload
+        from app.config import load_config
 
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.grok_model == "grok-voice-3.0"
-            assert cfg_module.config.ai.grok_voice == "eve"
-            assert cfg_module.config.ai.grok_ws_endpoint == "wss://api.x.ai/v1/realtime"
+        cfg = load_config({"AI_VENDOR": "grok", "XAI_API_KEY": "x"})
+        assert cfg.ai.grok_model == "grok-voice-3.0"
+        assert cfg.ai.grok_voice == "eve"
+        assert cfg.ai.grok_ws_endpoint == "wss://api.x.ai/v1/realtime"
 
     def test_grok_env_overrides(self) -> None:
         """GROK_MODEL / GROK_VOICE / GROK_WS_ENDPOINT env vars override defaults."""
+        from app.config import load_config
+
         env = {
             "AI_VENDOR": "grok",
             "XAI_API_KEY": "x",
@@ -46,15 +38,10 @@ class TestGrokConfig:
             "GROK_VOICE": "rex",
             "GROK_WS_ENDPOINT": "wss://example.invalid/realtime",
         }
-        with patch.dict(os.environ, env, clear=False):
-            from importlib import reload
-
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.grok_model == "grok-voice-fast-1.0"
-            assert cfg_module.config.ai.grok_voice == "rex"
-            assert cfg_module.config.ai.grok_ws_endpoint == "wss://example.invalid/realtime"
+        cfg = load_config(env)
+        assert cfg.ai.grok_model == "grok-voice-fast-1.0"
+        assert cfg.ai.grok_voice == "rex"
+        assert cfg.ai.grok_ws_endpoint == "wss://example.invalid/realtime"
 
 
 class TestGrokConstructor:
@@ -467,28 +454,22 @@ class TestGrokLifecycle:
 class TestGrokFactory:
     """Tests for create_ai_client() vendor=grok branch."""
 
-    def test_create_ai_client_returns_grok_client(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def test_create_ai_client_returns_grok_client(self, tmp_path) -> None:
         # Build minimal agent_prompt.yaml
         prompt = tmp_path / "agent_prompt.yaml"
         prompt.write_text("instructions: be helpful\ngreeting: hi\n")
 
-        env = {
-            "AI_VENDOR": "grok",
-            "XAI_API_KEY": "k",
-            "AGENT_PROMPT_FILE": str(prompt),
-        }
-        with patch.dict(os.environ, env, clear=False):
-            from importlib import reload
+        from app.config import load_config
+        from app.main import create_ai_client
 
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            # Re-import main so it picks up the reloaded config singleton
-            from app import main as main_module
-
-            reload(main_module)
-
-            client = main_module.create_ai_client()
+        config = load_config(
+            {
+                "AI_VENDOR": "grok",
+                "XAI_API_KEY": "k",
+                "AGENT_PROMPT_FILE": str(prompt),
+            }
+        )
+        client = create_ai_client(config)
 
         from app.ai.grok_voice import GrokVoiceClient
 
@@ -497,21 +478,10 @@ class TestGrokFactory:
         assert client._voice == "eve"
         assert client._greeting == "hi"
 
-    def test_create_ai_client_grok_missing_key_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # Force XAI_API_KEY to empty string. Using delenv alone is not robust because
-        # config.py calls load_dotenv() at module load time, which would re-inject
-        # XAI_API_KEY from a real .env file. Setting an empty string in os.environ
-        # overrides the .env file value (load_dotenv doesn't replace existing env vars).
-        env = {"AI_VENDOR": "grok", "XAI_API_KEY": ""}
-        with patch.dict(os.environ, env, clear=False):
-            from importlib import reload
+    def test_create_ai_client_grok_missing_key_raises(self) -> None:
+        from app.config import load_config
+        from app.main import create_ai_client
 
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            from app import main as main_module
-
-            reload(main_module)
-
-            with pytest.raises(ValueError, match="Grok API key"):
-                main_module.create_ai_client()
+        config = load_config({"AI_VENDOR": "grok", "XAI_API_KEY": ""})
+        with pytest.raises(ValueError, match="Grok API key"):
+            create_ai_client(config)

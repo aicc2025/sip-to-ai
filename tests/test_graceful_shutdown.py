@@ -6,6 +6,7 @@ import signal
 from typing import ClassVar
 
 import app.main as main_module
+from app.config import Config, load_config
 
 
 class _FakeServer:
@@ -33,7 +34,7 @@ async def test_run_real_mode_stops_server_when_stop_event_set(monkeypatch) -> No
     monkeypatch.setattr(main_module, "AsyncSIPServer", _FakeServer)
     stop_event = asyncio.Event()
 
-    task = asyncio.create_task(main_module.run_real_mode(stop_event))
+    task = asyncio.create_task(main_module.run_real_mode(load_config({}), stop_event))
     await asyncio.sleep(0.05)
     assert not task.done()
     stop_event.set()
@@ -48,12 +49,15 @@ async def test_run_real_mode_stops_server_when_stop_event_set(monkeypatch) -> No
 async def test_sigterm_triggers_graceful_shutdown(monkeypatch) -> None:
     seen: list[bool] = []
 
-    async def fake_run_real_mode(stop_event: asyncio.Event) -> None:
+    config = load_config({})
+
+    async def fake_run_real_mode(app_config: Config, stop_event: asyncio.Event) -> None:
+        assert app_config is config
         await stop_event.wait()
         seen.append(True)
 
     monkeypatch.setattr(main_module, "run_real_mode", fake_run_real_mode)
-    task = asyncio.create_task(main_module.main())
+    task = asyncio.create_task(main_module.main(config))
     await asyncio.sleep(0.05)
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(task, 2.0)

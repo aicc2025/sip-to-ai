@@ -246,31 +246,27 @@ class TestGreetingGuard:
 
 
 class TestBargeInConfig:
-    def test_default_true(self, monkeypatch) -> None:
-        from app.config import Config
+    def test_default_true(self) -> None:
+        from app.config import load_config
 
-        monkeypatch.delenv("DEEPGRAM_BARGE_IN", raising=False)
-        cfg = Config()
+        cfg = load_config({})
         assert cfg.ai.deepgram_barge_in is True
         assert cfg.ai.deepgram_llm_model == "gpt-4o-mini"
 
     @pytest.mark.parametrize("value", ["false", "FALSE", "0", "no", "No"])
-    def test_false_values(self, monkeypatch, value: str) -> None:
-        from app.config import Config
+    def test_false_values(self, value: str) -> None:
+        from app.config import load_config
 
-        monkeypatch.setenv("DEEPGRAM_BARGE_IN", value)
-        assert Config().ai.deepgram_barge_in is False
+        assert load_config({"DEEPGRAM_BARGE_IN": value}).ai.deepgram_barge_in is False
 
     @pytest.mark.parametrize("value", ["true", "True", "1", "YES"])
-    def test_true_values(self, monkeypatch, value: str) -> None:
-        from app.config import Config
+    def test_true_values(self, value: str) -> None:
+        from app.config import load_config
 
-        monkeypatch.setenv("DEEPGRAM_BARGE_IN", value)
-        assert Config().ai.deepgram_barge_in is True
+        assert load_config({"DEEPGRAM_BARGE_IN": value}).ai.deepgram_barge_in is True
 
-    def test_invalid_raises(self, monkeypatch) -> None:
-        from app.config import Config
+    def test_invalid_raises(self) -> None:
+        from app.config import load_config
 
-        monkeypatch.setenv("DEEPGRAM_BARGE_IN", "maybe")
         with pytest.raises(ValueError, match="DEEPGRAM_BARGE_IN"):
-            Config()
+            load_config({"DEEPGRAM_BARGE_IN": "maybe"})
