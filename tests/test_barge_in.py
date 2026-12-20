@@ -32,7 +32,7 @@ class TestAdapterClearDownlink:
         assert dropped == 7
         assert adapter._pending_bytes == b""
         assert rtp.tx_queue.empty()
-        assert adapter.get_tx_pcm16_8k_nowait() == b"\x00" * 320  # silence, nothing queued
+        assert adapter._downlink_stream._queue.empty()
 
 
 class TestCallSessionBargeIn:

@@ -302,33 +302,6 @@ class AiDuplexClient(Protocol):
         ...
 
 
-@dataclass
-class SessionConfig:
-    """Common session configuration."""
-
-    # Audio configuration
-    sample_rate: int = 16000
-    channels: int = 1
-    encoding: str = "pcm16"
-
-    # Voice configuration
-    voice: str | None = None
-    language: str = "en-US"
-
-    # Interaction configuration (VAD/barge-in handled by AI service)
-    enable_vad: bool = True  # Informational only - AI service controls VAD
-    silence_threshold_ms: int = 500
-
-    # Model configuration
-    model: str | None = None
-    temperature: float = 0.7
-    max_tokens: int | None = None
-
-    # Custom instructions
-    system_prompt: str | None = None
-    initial_context: str | None = None
-
-
 class AiDuplexBase:
     """Base class for AI duplex clients with common functionality."""
 
@@ -361,29 +334,6 @@ class AiDuplexBase:
     def is_connected(self) -> bool:
         """Check if connected."""
         return self._connected
-
-    def validate_frame(self, frame: bytes) -> None:
-        """Validate audio frame size.
-
-        Args:
-            frame: Audio frame to validate
-
-        Raises:
-            ValueError: If frame size is invalid
-        """
-        if len(frame) != self._frame_size:
-            raise ValueError(f"Invalid frame size: expected {self._frame_size}, got {len(frame)}")
-
-    def create_session_config(self, **kwargs: Any) -> SessionConfig:
-        """Create session configuration.
-
-        Args:
-            **kwargs: Configuration parameters
-
-        Returns:
-            Session configuration object
-        """
-        return SessionConfig(sample_rate=self._sample_rate, **kwargs)
 
     @property
     def last_receive_time(self) -> float:
