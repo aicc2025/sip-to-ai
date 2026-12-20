@@ -15,14 +15,12 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
-import structlog
 import websockets
-from websockets.asyncio.client import ClientConnection
 
-from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType, AudioChunkQueue, describe_error
+from app.ai.duplex_base import AiEvent, AiEventType, describe_error
+from app.ai.websocket_client import WebSocketDuplexClient
 
 if TYPE_CHECKING:
     from app.ai.sixtydb_tts import SixtyDBTTSClient
@@ -116,7 +114,7 @@ def build_settings(
     }
 
 
-class DeepgramAgentClient(AiDuplexBase):
+class DeepgramAgentClient(WebSocketDuplexClient):
     """Deepgram Voice Agent client using WebSocket only."""
 
     # Caller audio is held until the agent has spoken once (so we don't trip
@@ -217,15 +215,6 @@ class DeepgramAgentClient(AiDuplexBase):
             self._frame_size = (sample_rate * frame_ms) // 1000  # mulaw = 1 byte per sample
 
         self._ws_url = "wss://agent.deepgram.com/v1/agent/converse"
-        self._ws: ClientConnection | None = None
-
-        # Event queues (same pattern as OpenAI client)
-        # Audio never blocks the WebSocket reader (see AudioChunkQueue)
-        self._audio_queue = AudioChunkQueue()
-        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
-
-        # Background task for receiving messages
-        self._receive_task: asyncio.Task[None] | None = None
 
         # Settings ready flag - wait for SettingsApplied before sending audio
         self._settings_ready = asyncio.Event()
@@ -251,8 +240,6 @@ class DeepgramAgentClient(AiDuplexBase):
         # KeepAlive task - send periodic KeepAlive messages
         self._keepalive_task: asyncio.Task[None] | None = None
 
-        self._logger = structlog.get_logger(__name__)
-
         # Validate configuration
         if audio_format != "mulaw":
             raise ValueError(f"Deepgram only supports mulaw format, got: {audio_format}")
@@ -268,14 +255,10 @@ class DeepgramAgentClient(AiDuplexBase):
         try:
             self._logger.info("Connecting to Deepgram Voice Agent", url=self._ws_url)
 
-            # Connect with authentication header and timeout
-            async with asyncio.timeout(10.0):
-                self._ws = await websockets.connect(
-                    self._ws_url,
-                    additional_headers={"Authorization": f"token {self._api_key}"},
-                    open_timeout=10.0,  # WebSocket-level timeout
-                    proxy=None,  # Direct connect; don't auto-use env SOCKS proxy
-                )
+            self._ws = await self._open_websocket(
+                self._ws_url,
+                headers={"Authorization": f"token {self._api_key}"},
+            )
 
             self._connected = True
             self._connect_time = time.monotonic()
@@ -285,7 +268,7 @@ class DeepgramAgentClient(AiDuplexBase):
             await self._send_session_config()
 
             # Start background task to receive messages
-            self._receive_task = asyncio.create_task(self._receive_messages(), name="deepgram-receive")
+            self._start_reader(self._receive_messages(), "deepgram-receive")
             self._logger.info("Started background message receiver task")
 
             # Start KeepAlive task to prevent connection timeout
@@ -373,39 +356,24 @@ class DeepgramAgentClient(AiDuplexBase):
 
     async def close(self) -> None:
         """Close connection to Deepgram Voice Agent."""
-        if self._ws is None:
+        if self._ws is None and not self._connected:
             return
 
         self._connected = False
-        try:
-            self._audio_queue.put_nowait(b"")
-        except asyncio.QueueFull:
-            pass
-
+        self._stop_event.set()
+        self._audio_queue.put_nowait(b"")
         try:
             self._logger.info("Disconnecting from Deepgram")
 
-            # Cancel background tasks
-            if self._keepalive_task and not self._keepalive_task.done():
-                self._keepalive_task.cancel()
-                try:
-                    await self._keepalive_task
-                except asyncio.CancelledError:
-                    pass
-
-            if self._receive_task and not self._receive_task.done():
-                self._receive_task.cancel()
-                try:
-                    await self._receive_task
-                except asyncio.CancelledError:
-                    pass
+            await self._cancel_task(self._keepalive_task)
+            self._keepalive_task = None
+            await self._cancel_reader()
 
             # Close the 60db voice connection if in use.
             if self._sixtydb is not None:
                 await self._sixtydb.close()
 
-            await self._ws.close()
-            self._ws = None
+            await self._close_socket()
 
             self._emit_event(AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"}))
 
@@ -553,10 +521,7 @@ class DeepgramAgentClient(AiDuplexBase):
             self._connected = False
             event = AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"})
             self._emit_event(event)
-            try:
-                self._audio_queue.put_nowait(b"")
-            except asyncio.QueueFull:
-                pass
+            self._audio_queue.put_nowait(b"")
         except Exception as e:
             self._logger.error("Error receiving messages", error=str(e))
             self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": str(e)}))
@@ -690,36 +655,6 @@ class DeepgramAgentClient(AiDuplexBase):
         except Exception as e:
             self._logger.error("Failed to handle JSON message", error=str(e))
 
-    async def receive_chunks(self) -> AsyncIterator[bytes]:
-        """Receive audio chunks from Deepgram.
-
-        Yields:
-            PCM16 audio chunks @ 8kHz (320 bytes/20ms frames)
-        """
-        while self._connected:
-            try:
-                chunk = await self._audio_queue.get()
-                if not self._connected and chunk == b"":
-                    break
-                yield chunk
-            except Exception as e:
-                self._logger.error("Audio stream error", error=str(e))
-                break
-
-    async def events(self) -> AsyncIterator[AiEvent]:
-        """Iterate over events from Deepgram.
-
-        Yields:
-            AI events
-        """
-        while self._connected:
-            try:
-                event = await self._event_queue.get()
-                yield event
-            except Exception as e:
-                self._logger.error("Event stream error", error=str(e))
-                break
-
     async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
@@ -733,28 +668,6 @@ class DeepgramAgentClient(AiDuplexBase):
 
         await self._ws.send(json.dumps(message))
         self._logger.info("Session updated")
-
-    async def ping(self) -> bool:
-        """Check connection health.
-
-        Returns:
-            True if healthy
-        """
-        if not self._connected or not self._ws:
-            return False
-
-        try:
-            pong_waiter = await self._ws.ping()
-            await asyncio.wait_for(pong_waiter, timeout=5.0)
-            return True
-        except (TimeoutError, Exception):
-            return False
-
-    async def reconnect(self) -> None:
-        """Reconnect to service."""
-        await self.close()
-        await asyncio.sleep(1.0)
-        await self.connect()
 
     async def run(self) -> None:
         """Run the Deepgram client main loop."""
