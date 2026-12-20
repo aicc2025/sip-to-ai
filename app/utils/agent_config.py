@@ -5,11 +5,10 @@ Supports loading large prompts and greetings that exceed environment variable li
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import structlog
 import yaml
-
 
 logger = structlog.get_logger(__name__)
 
@@ -25,8 +24,8 @@ class AgentConfig:
     """
 
     instructions: str = "You are a helpful voice assistant."
-    greeting: Optional[str] = None
-    metadata: Optional[Dict[str, Any]] = None
+    greeting: str | None = None
+    metadata: dict[str, Any] | None = None
 
     @classmethod
     def from_yaml(cls, file_path: str | Path) -> "AgentConfig":
@@ -50,7 +49,7 @@ class AgentConfig:
         logger.info("Loading agent config from YAML", file_path=str(file_path))
 
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
+            with open(file_path, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
 
             if not isinstance(data, dict):
@@ -76,22 +75,18 @@ class AgentConfig:
                 "Agent config loaded successfully",
                 instructions_length=len(instructions),
                 has_greeting=greeting is not None,
-                metadata=metadata
+                metadata=metadata,
             )
 
-            return cls(
-                instructions=instructions,
-                greeting=greeting,
-                metadata=metadata
-            )
+            return cls(instructions=instructions, greeting=greeting, metadata=metadata)
 
         except yaml.YAMLError as e:
-            raise ValueError(f"Invalid YAML file: {e}")
+            raise ValueError(f"Invalid YAML file: {e}") from e
         except Exception as e:
-            raise ValueError(f"Failed to load agent config: {e}")
+            raise ValueError(f"Failed to load agent config: {e}") from e
 
     @classmethod
-    def from_yaml_or_none(cls, file_path: Optional[str | Path]) -> Optional["AgentConfig"]:
+    def from_yaml_or_none(cls, file_path: str | Path | None) -> "AgentConfig | None":
         """Load agent config from YAML file, or return None if file not specified.
 
         FAIL-FAST STRATEGY: If file_path is specified but loading fails, raises exception.
@@ -114,7 +109,7 @@ class AgentConfig:
         # If file_path is specified, loading MUST succeed (fail-fast)
         return cls.from_yaml(file_path)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for logging/debugging.
 
         Returns:
@@ -125,5 +120,5 @@ class AgentConfig:
             "greeting": self.greeting[:100] + "..." if self.greeting and len(self.greeting) > 100 else self.greeting,
             "metadata": self.metadata,
             "instructions_length": len(self.instructions),
-            "greeting_length": len(self.greeting) if self.greeting else 0
+            "greeting_length": len(self.greeting) if self.greeting else 0,
         }

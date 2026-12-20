@@ -5,7 +5,6 @@ Inspired by pyVoIP but streamlined for our use case.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional
 
 import structlog
 
@@ -26,6 +25,7 @@ _ANSWER_DIRECTIONS = {
 @dataclass
 class SDPMedia:
     """SDP media description (m= line)."""
+
     media_type: str  # "audio" or "video"
     port: int
     proto: str  # "RTP/AVP"
@@ -33,8 +33,8 @@ class SDPMedia:
 
     # Optional attributes
     rtpmap: dict[int, str] = field(default_factory=dict)  # {PT: "codec/rate"}
-    connection: Optional[str] = None  # c= line override
-    direction: Optional[str] = None  # a=sendrecv/sendonly/recvonly/inactive
+    connection: str | None = None  # c= line override
+    direction: str | None = None  # a=sendrecv/sendonly/recvonly/inactive
 
 
 @dataclass
@@ -51,8 +51,8 @@ class SDPSession:
     address: str = "0.0.0.0"
 
     session_name: str = "SIP-to-AI Session"
-    connection: Optional[str] = None  # c= line
-    direction: Optional[str] = None  # session-level a=sendrecv/...
+    connection: str | None = None  # c= line
+    direction: str | None = None  # session-level a=sendrecv/...
 
     # Time
     time_start: int = 0
@@ -83,22 +83,22 @@ def parse_sdp(sdp_body: str) -> SDPSession:
         a=rtpmap:101 telephone-event/8000
     """
     session = SDPSession()
-    current_media: Optional[SDPMedia] = None
+    current_media: SDPMedia | None = None
 
-    for line in sdp_body.strip().split('\n'):
+    for line in sdp_body.strip().split("\n"):
         line = line.strip()
-        if not line or '=' not in line:
+        if not line or "=" not in line:
             continue
 
         field_type = line[0]
         field_value = line[2:].strip()
 
         try:
-            if field_type == 'v':
+            if field_type == "v":
                 # Version
                 session.version = int(field_value)
 
-            elif field_type == 'o':
+            elif field_type == "o":
                 # Origin: o=<username> <sess-id> <sess-version> <nettype> <addrtype> <addr>
                 parts = field_value.split()
                 if len(parts) >= 6:
@@ -109,25 +109,25 @@ def parse_sdp(sdp_body: str) -> SDPSession:
                     session.address_type = parts[4]
                     session.address = parts[5]
 
-            elif field_type == 's':
+            elif field_type == "s":
                 # Session name
                 session.session_name = field_value
 
-            elif field_type == 'c':
+            elif field_type == "c":
                 # Connection: c=IN IP4 192.168.1.100
                 if current_media:
                     current_media.connection = field_value
                 else:
                     session.connection = field_value
 
-            elif field_type == 't':
+            elif field_type == "t":
                 # Time: t=0 0
                 parts = field_value.split()
                 if len(parts) >= 2:
                     session.time_start = int(parts[0])
                     session.time_stop = int(parts[1])
 
-            elif field_type == 'm':
+            elif field_type == "m":
                 # Media: m=audio 10000 RTP/AVP 0 8 101
                 parts = field_value.split()
                 if len(parts) >= 3:
@@ -135,25 +135,25 @@ def parse_sdp(sdp_body: str) -> SDPSession:
                         media_type=parts[0],
                         port=int(parts[1]),
                         proto=parts[2],
-                        formats=[int(x) for x in parts[3:] if x.isdigit()]
+                        formats=[int(x) for x in parts[3:] if x.isdigit()],
                     )
                     session.media.append(media)
                     current_media = media
 
-            elif field_type == 'a' and field_value in MEDIA_DIRECTIONS:
+            elif field_type == "a" and field_value in MEDIA_DIRECTIONS:
                 # Direction attribute (media-level overrides session-level)
                 if current_media:
                     current_media.direction = field_value
                 else:
                     session.direction = field_value
 
-            elif field_type == 'a' and current_media:
+            elif field_type == "a" and current_media:
                 # Attribute
-                if field_value.startswith('rtpmap:'):
+                if field_value.startswith("rtpmap:"):
                     # a=rtpmap:0 PCMU/8000
                     rtpmap_value = field_value[7:]  # Remove "rtpmap:"
-                    if ' ' in rtpmap_value:
-                        pt_str, codec_info = rtpmap_value.split(' ', 1)
+                    if " " in rtpmap_value:
+                        pt_str, codec_info = rtpmap_value.split(" ", 1)
                         pt = int(pt_str)
                         current_media.rtpmap[pt] = codec_info
 
@@ -167,10 +167,10 @@ def parse_sdp(sdp_body: str) -> SDPSession:
 def build_sdp(
     local_ip: str,
     local_port: int,
-    session_id: Optional[int] = None,
-    payload_types: Optional[list[int]] = None,
-    session_version: Optional[int] = None,
-    direction: str = "sendrecv"
+    session_id: int | None = None,
+    payload_types: list[int] | None = None,
+    session_version: int | None = None,
+    direction: str = "sendrecv",
 ) -> str:
     """Build SDP for audio session with G.711.
 
@@ -206,11 +206,7 @@ def build_sdp(
     ]
 
     # Add rtpmap for each payload type
-    codec_map = {
-        0: "PCMU/8000",
-        8: "PCMA/8000",
-        101: "telephone-event/8000"
-    }
+    codec_map = {0: "PCMU/8000", 8: "PCMA/8000", 101: "telephone-event/8000"}
 
     for pt in payload_types:
         if pt in codec_map:
@@ -219,10 +215,10 @@ def build_sdp(
     # Add direction attribute
     sdp_lines.append(f"a={direction}")
 
-    return '\r\n'.join(sdp_lines) + '\r\n'
+    return "\r\n".join(sdp_lines) + "\r\n"
 
 
-def extract_remote_rtp_info(sdp: SDPSession) -> tuple[Optional[str], Optional[int]]:
+def extract_remote_rtp_info(sdp: SDPSession) -> tuple[str | None, int | None]:
     """Extract remote RTP address and port from SDP.
 
     Args:
@@ -232,7 +228,7 @@ def extract_remote_rtp_info(sdp: SDPSession) -> tuple[Optional[str], Optional[in
         Tuple of (remote_ip, remote_port) or (None, None) if not found
     """
     # Get connection address (session-level or media-level)
-    remote_ip: Optional[str] = None
+    remote_ip: str | None = None
 
     if sdp.connection:
         # Parse "IN IP4 192.168.1.100"
@@ -244,7 +240,7 @@ def extract_remote_rtp_info(sdp: SDPSession) -> tuple[Optional[str], Optional[in
         remote_ip = sdp.address
 
     # Get first audio media port
-    remote_port: Optional[int] = None
+    remote_port: int | None = None
     for media in sdp.media:
         if media.media_type == "audio":
             # Check for media-level connection override
@@ -280,7 +276,7 @@ def get_supported_codecs(sdp: SDPSession) -> list[int]:
     return result
 
 
-def select_codec(sdp: SDPSession) -> Optional[int]:
+def select_codec(sdp: SDPSession) -> int | None:
     """Select the single audio codec to answer with.
 
     Only G.711 is supported, so telephone-event is never answered (DTMF is

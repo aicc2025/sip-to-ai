@@ -1,8 +1,9 @@
 """Shared test fixtures and configuration."""
 
+from collections.abc import AsyncGenerator
+
 import pytest
 import pytest_asyncio
-from typing import AsyncGenerator
 
 from app.utils.ring_buffer import RingBuffer, StreamBuffer
 from tests.mock_ai_client import MockDuplexClient
@@ -56,10 +57,6 @@ async def stream_buffer() -> AsyncGenerator[StreamBuffer, None]:
 @pytest_asyncio.fixture
 async def mock_ai_client(sample_rate: int, frame_ms: int) -> AsyncGenerator[MockDuplexClient, None]:
     """Create mock AI client for testing."""
-    client = MockDuplexClient(
-        sample_rate=sample_rate,
-        frame_ms=frame_ms,
-        echo_delay_ms=100
-    )
+    client = MockDuplexClient(sample_rate=sample_rate, frame_ms=frame_ms, echo_delay_ms=100)
     yield client
     await client.close()

@@ -2,8 +2,6 @@
 
 import asyncio
 from collections import deque
-from typing import Optional
-
 
 
 class RingBuffer:
@@ -76,7 +74,7 @@ class RingBuffer:
             self._buffer.append(frame)
             return True
 
-    async def pop(self) -> Optional[bytes]:
+    async def pop(self) -> bytes | None:
         """Pop a frame from the buffer.
 
         Returns:
@@ -87,7 +85,7 @@ class RingBuffer:
                 return self._buffer.popleft()
             return None
 
-    async def peek(self) -> Optional[bytes]:
+    async def peek(self) -> bytes | None:
         """Peek at the next frame without removing it.
 
         Returns:

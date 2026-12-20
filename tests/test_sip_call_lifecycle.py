@@ -193,8 +193,8 @@ class TestInviteHandling:
         assert call.remote_rtp_addr == ("127.0.0.1", 4000)
 
         # o= session id stays, version increases after a change
-        o_first = next(l for l in _sdp_of(first_ok).split("\r\n") if l.startswith("o="))
-        o_second = next(l for l in _sdp_of(reinvite_ok).split("\r\n") if l.startswith("o="))
+        o_first = next(line for line in _sdp_of(first_ok).split("\r\n") if line.startswith("o="))
+        o_second = next(line for line in _sdp_of(reinvite_ok).split("\r\n") if line.startswith("o="))
         assert o_first.split()[1] == o_second.split()[1]
         assert int(o_second.split()[2]) == int(o_first.split()[2]) + 1
 
@@ -204,9 +204,7 @@ class TestInviteHandling:
         await call.setup(AudioAdapter(), CallSession(AudioAdapter(), MockDuplexClient(sample_rate=8000)))
         to_tag = _to_tag(server.sent[-1])
 
-        reoffer = OFFER.replace("RTP/AVP 96 3 0 8 9 121", "RTP/AVP 8").replace(
-            "m=audio 4000", "m=audio 4002"
-        )
+        reoffer = OFFER.replace("RTP/AVP 96 3 0 8 9 121", "RTP/AVP 8").replace("m=audio 4000", "m=audio 4002")
         await server.handle_message(_invite(cseq=2, to_tag=to_tag, body=reoffer), CALLER)
 
         assert call.rtp_session.remote_addr == ("198.18.0.1", 4002)
@@ -242,8 +240,9 @@ class TestCallTeardown:
         server, created = self._server_with_mock_ai()
         await server.handle_message(_invite(), CALLER)
         call = server.active_calls[CALL_ID]
-        await _wait_until(lambda: call._running and len(call.audio_bridge._tasks) == 2
-                          and created["client"].is_connected)
+        await _wait_until(
+            lambda: call._running and len(call.audio_bridge._tasks) == 2 and created["client"].is_connected
+        )
         bridge_tasks = list(call.audio_bridge._tasks)
         to_tag = _to_tag(_responses(server, "200 OK")[0])
 
@@ -292,7 +291,9 @@ class TestHoldMediaDirection:
         server, call, to_tag = await self._answered_call_with_rtp()
         assert call.rtp_session.send_enabled
 
-        await server.handle_message(_invite(cseq=2, to_tag=to_tag, body=OFFER.replace("a=sendrecv", "a=sendonly")), CALLER)
+        await server.handle_message(
+            _invite(cseq=2, to_tag=to_tag, body=OFFER.replace("a=sendrecv", "a=sendonly")), CALLER
+        )
         assert "a=recvonly" in server.sent[-1]
         assert not call.rtp_session.send_enabled
 
@@ -300,7 +301,9 @@ class TestHoldMediaDirection:
         assert "a=sendrecv" in server.sent[-1]
         assert call.rtp_session.send_enabled
 
-        await server.handle_message(_invite(cseq=4, to_tag=to_tag, body=OFFER.replace("a=sendrecv", "a=inactive")), CALLER)
+        await server.handle_message(
+            _invite(cseq=4, to_tag=to_tag, body=OFFER.replace("a=sendrecv", "a=inactive")), CALLER
+        )
         assert "a=inactive" in server.sent[-1]
         assert not call.rtp_session.send_enabled
 

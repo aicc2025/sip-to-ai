@@ -9,12 +9,12 @@ import random
 import time
 import uuid
 from collections.abc import Callable, Coroutine
-from typing import Any, Optional
+from typing import Any
 
 import structlog
 
 from app.sip_async.async_call import SIP_TIMER_H, AsyncCall
-from app.sip_async.sip_protocol import SIPMessage, SIPMethod, SIPMessageType, SIPProtocol
+from app.sip_async.sip_protocol import SIPMessage, SIPMessageType, SIPMethod, SIPProtocol
 
 logger = structlog.get_logger(__name__)
 
@@ -22,9 +22,19 @@ logger = structlog.get_logger(__name__)
 ALLOWED_METHODS = "INVITE, ACK, BYE, CANCEL, OPTIONS"
 # Standard SIP methods that are recognized but not supported (405); any other
 # method is unknown (501)
-KNOWN_UNSUPPORTED_METHODS = frozenset({
-    "REGISTER", "PRACK", "SUBSCRIBE", "NOTIFY", "PUBLISH", "INFO", "REFER", "MESSAGE", "UPDATE",
-})
+KNOWN_UNSUPPORTED_METHODS = frozenset(
+    {
+        "REGISTER",
+        "PRACK",
+        "SUBSCRIBE",
+        "NOTIFY",
+        "PUBLISH",
+        "INFO",
+        "REFER",
+        "MESSAGE",
+        "UPDATE",
+    }
+)
 # How long an ended call is remembered (retransmitted BYE/INVITE, late ACK)
 RECENTLY_ENDED_TTL = SIP_TIMER_H
 
@@ -39,10 +49,8 @@ class AsyncSIPServer:
         self,
         host: str,
         port: int,
-        call_callback: Optional[
-            Callable[[AsyncCall], Optional[Coroutine[Any, Any, None]]]
-        ] = None,
-        ai_connect_timeout: Optional[float] = None
+        call_callback: Callable[[AsyncCall], Coroutine[Any, Any, None] | None] | None = None,
+        ai_connect_timeout: float | None = None,
     ):
         """Initialize SIP server.
 
@@ -58,8 +66,8 @@ class AsyncSIPServer:
         self.call_callback = call_callback
         self.ai_connect_timeout = ai_connect_timeout
 
-        self.transport: Optional[asyncio.DatagramTransport] = None
-        self.protocol: Optional[SIPProtocol] = None
+        self.transport: asyncio.DatagramTransport | None = None
+        self.protocol: SIPProtocol | None = None
 
         # Active calls
         self.active_calls: dict[str, AsyncCall] = {}
@@ -83,19 +91,14 @@ class AsyncSIPServer:
         loop = asyncio.get_running_loop()
 
         transport, protocol = await loop.create_datagram_endpoint(
-            lambda: SIPProtocol(self),
-            local_addr=(self.host, self.port)
+            lambda: SIPProtocol(self), local_addr=(self.host, self.port)
         )
 
         self.transport = transport
         self.protocol = protocol
         self._running = True
 
-        logger.info(
-            "SIP server started",
-            host=self.host,
-            port=self.port
-        )
+        logger.info("SIP server started", host=self.host, port=self.port)
 
     async def run(self) -> None:
         """Run SIP server (monitor active calls)."""
@@ -111,10 +114,7 @@ class AsyncSIPServer:
                 # Clean up completed calls (thread-safe)
                 async with self._calls_lock:
                     # Create snapshot to avoid dict modification during iteration
-                    ended_calls = [
-                        call_id for call_id, call in list(self.active_calls.items())
-                        if call._cleaned_up
-                    ]
+                    ended_calls = [call_id for call_id, call in list(self.active_calls.items()) if call._cleaned_up]
 
                     # Collect calls to release ports
                     calls_to_release = []
@@ -124,9 +124,7 @@ class AsyncSIPServer:
                         self._remember_ended(call)
 
                         logger.info(
-                            "Call removed from active calls",
-                            call_id=call_id,
-                            active_count=len(self.active_calls)
+                            "Call removed from active calls", call_id=call_id, active_count=len(self.active_calls)
                         )
 
                 # Free RTP ports outside the calls_lock (avoid nested locks)
@@ -153,10 +151,7 @@ class AsyncSIPServer:
         calls = list(self.active_calls.values())
         if calls:
             logger.info("Hanging up active calls before shutdown", count=len(calls))
-            results = await asyncio.gather(
-                *(call.abort("server shutdown") for call in calls),
-                return_exceptions=True
-            )
+            results = await asyncio.gather(*(call.abort("server shutdown") for call in calls), return_exceptions=True)
             for call, result in zip(calls, results, strict=True):
                 if isinstance(result, BaseException):
                     logger.error("Error ending call during shutdown", call_id=call.call_id, error=str(result))
@@ -180,7 +175,7 @@ class AsyncSIPServer:
         for call_id in [cid for cid, (expiry, _) in self._recently_ended.items() if expiry <= now]:
             del self._recently_ended[call_id]
 
-    def _recently_ended_call(self, call_id: str) -> Optional[AsyncCall]:
+    def _recently_ended_call(self, call_id: str) -> AsyncCall | None:
         """Return a recently ended call by Call-ID, if still remembered."""
         self._prune_recently_ended()
         entry = self._recently_ended.get(call_id)
@@ -223,11 +218,7 @@ class AsyncSIPServer:
         await self.release_rtp_port(call.local_rtp_port)
 
         if removed:
-            logger.info(
-                "Call removed from active calls",
-                call_id=call.call_id,
-                active_count=len(self.active_calls)
-            )
+            logger.info("Call removed from active calls", call_id=call.call_id, active_count=len(self.active_calls))
 
     async def release_rtp_port(self, port: int) -> None:
         """Release RTP port back to pool (thread-safe).
@@ -258,7 +249,7 @@ class AsyncSIPServer:
                 error=str(e),
                 method=msg.method_name,
                 status=msg.status_code,
-                exc_info=True
+                exc_info=True,
             )
 
     async def _handle_request(self, msg: SIPMessage, addr: tuple[str, int]) -> None:
@@ -283,8 +274,7 @@ class AsyncSIPServer:
         elif msg.method == SIPMethod.OPTIONS:
             logger.debug("Received OPTIONS", call_id=msg.headers.get("Call-ID"))
             await self._send_simple_response(
-                msg, addr, 200, "OK",
-                extra_headers=[f"Allow: {ALLOWED_METHODS}", "Accept: application/sdp"]
+                msg, addr, 200, "OK", extra_headers=[f"Allow: {ALLOWED_METHODS}", "Accept: application/sdp"]
             )
 
         else:
@@ -293,15 +283,9 @@ class AsyncSIPServer:
                 status_code, status_text = 405, "Method Not Allowed"
             else:
                 status_code, status_text = 501, "Not Implemented"
-            logger.info(
-                "Unsupported SIP method",
-                method=method,
-                status=status_code,
-                call_id=msg.headers.get("Call-ID")
-            )
+            logger.info("Unsupported SIP method", method=method, status=status_code, call_id=msg.headers.get("Call-ID"))
             await self._send_simple_response(
-                msg, addr, status_code, status_text,
-                extra_headers=[f"Allow: {ALLOWED_METHODS}"]
+                msg, addr, status_code, status_text, extra_headers=[f"Allow: {ALLOWED_METHODS}"]
             )
 
     def _handle_ack(self, ack: SIPMessage) -> None:
@@ -388,10 +372,7 @@ class AsyncSIPServer:
             return
 
         logger.info(
-            "Incoming INVITE",
-            call_id=call_id,
-            from_addr=addr,
-            from_uri=invite.headers.get("From", {}).get("address")
+            "Incoming INVITE", call_id=call_id, from_addr=addr, from_uri=invite.headers.get("From", {}).get("address")
         )
 
         self._pending_invites.add(call_id)
@@ -407,7 +388,7 @@ class AsyncSIPServer:
                     sip_server=self,
                     local_ip=self.host,
                     local_rtp_port=local_rtp_port,
-                    ai_connect_timeout=self.ai_connect_timeout
+                    ai_connect_timeout=self.ai_connect_timeout,
                 )
             except ValueError as e:
                 logger.warning("Rejecting INVITE", call_id=call_id, error=str(e))
@@ -427,19 +408,11 @@ class AsyncSIPServer:
             # Notify callback (callback will setup AudioAdapter and CallSession)
             if self.call_callback:
                 # Run callback in background task with exception handling
-                task = asyncio.create_task(
-                    self._run_call_callback(call),
-                    name=f"call-{call_id[:8]}"
-                )
+                task = asyncio.create_task(self._run_call_callback(call), name=f"call-{call_id[:8]}")
                 task.add_done_callback(self._handle_call_task_done)
 
         except Exception as e:
-            logger.error(
-                "Failed to handle INVITE",
-                call_id=call_id,
-                error=str(e),
-                exc_info=True
-            )
+            logger.error("Failed to handle INVITE", call_id=call_id, error=str(e), exc_info=True)
 
             # Release port if allocated
             if local_rtp_port is not None and call_id not in self.active_calls:
@@ -467,12 +440,7 @@ class AsyncSIPServer:
             await call.run()
 
         except Exception as e:
-            logger.error(
-                "Call callback/run error",
-                call_id=call.call_id,
-                error=str(e),
-                exc_info=True
-            )
+            logger.error("Call callback/run error", call_id=call.call_id, error=str(e), exc_info=True)
             # Call cannot proceed: reject (503) or hang up, release its resources
             if not call._stop_requested.is_set():
                 await call.abort("call setup failed")
@@ -493,12 +461,7 @@ class AsyncSIPServer:
             pass
         except Exception as e:
             # Unexpected exception - log it
-            logger.error(
-                "Unhandled exception in call task",
-                error=str(e),
-                exc_info=e,
-                task_name=task.get_name()
-            )
+            logger.error("Unhandled exception in call task", error=str(e), exc_info=e, task_name=task.get_name())
 
     @staticmethod
     def _format_sip_header(header_name: str, header_value: Any) -> list[str]:
@@ -518,7 +481,7 @@ class AsyncSIPServer:
                 via_line = f"{via['type']} {via['address'][0]}:{via['address'][1]}"
                 # Add parameters (branch, rport, etc.)
                 for k, v in via.items():
-                    if k not in ('type', 'address'):
+                    if k not in ("type", "address"):
                         if v is not None:
                             via_line += f";{k}={v}"
                         else:
@@ -529,13 +492,13 @@ class AsyncSIPServer:
         elif header_name in ("From", "To"):
             # From/To are dicts: {"raw": "...", "tag": "...", "address": "user@host", "display_name": "..."}
             # Use raw value if available, otherwise reconstruct
-            if "raw" in header_value and header_value["raw"]:
+            if header_value.get("raw"):
                 line = header_value["raw"]
             else:
                 line = f"<sip:{header_value['address']}>"
 
             # Add tag if present
-            if header_value.get('tag'):
+            if header_value.get("tag"):
                 line += f";tag={header_value['tag']}"
 
             return [f"{header_name}: {line}"]
@@ -593,8 +556,8 @@ class AsyncSIPServer:
         addr: tuple[str, int],
         status_code: int,
         status_text: str,
-        to_tag: Optional[str] = None,
-        extra_headers: Optional[list[str]] = None
+        to_tag: str | None = None,
+        extra_headers: list[str] | None = None,
     ) -> None:
         """Send a response without body, copying the transaction headers.
 
@@ -625,7 +588,7 @@ class AsyncSIPServer:
         lines.append("")  # Empty line before body
         lines.append("")
 
-        response = '\r\n'.join(lines).encode('utf-8')
+        response = "\r\n".join(lines).encode("utf-8")
         await self.send_message(response, addr)
 
     async def _handle_response(self, response: SIPMessage, addr: tuple[str, int]) -> None:
@@ -635,11 +598,7 @@ class AsyncSIPServer:
             response: SIP response message
             addr: Source address
         """
-        logger.debug(
-            "Received SIP response",
-            status=response.status_code,
-            status_text=response.status_text
-        )
+        logger.debug("Received SIP response", status=response.status_code, status_text=response.status_text)
         # We don't initiate calls, so no response handling needed
 
     async def send_message(self, data: bytes, addr: tuple[str, int]) -> None:

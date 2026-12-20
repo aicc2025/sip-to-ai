@@ -50,7 +50,8 @@ import base64
 import json
 import os
 import time
-from typing import Any, AsyncIterator, Dict, Optional
+from collections.abc import AsyncIterator
+from typing import Any
 
 import structlog
 import websockets
@@ -75,16 +76,16 @@ class OpenAIRealtimeClient(AiDuplexBase):
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
+        api_key: str | None = None,
         model: str = "gpt-realtime-2.1",
         voice: str = "marin",
         ws_endpoint: str = "wss://api.openai.com/v1/realtime",
-        project: Optional[str] = None,
-        organization: Optional[str] = None,
+        project: str | None = None,
+        organization: str | None = None,
         instructions: str = "You are a helpful assistant.",
-        greeting: Optional[str] = None,
+        greeting: str | None = None,
         audio_format: str = "pcmu",
-        noise_reduction: str = "near_field"
+        noise_reduction: str = "near_field",
     ) -> None:
         """Initialize OpenAI Realtime client.
 
@@ -107,13 +108,9 @@ class OpenAIRealtimeClient(AiDuplexBase):
             - "pcm16" is required by gateways that reject audio/pcmu
         """
         if audio_format not in AUDIO_FORMATS:
-            raise ValueError(
-                f"audio_format must be one of {AUDIO_FORMATS}, got: {audio_format!r}"
-            )
+            raise ValueError(f"audio_format must be one of {AUDIO_FORMATS}, got: {audio_format!r}")
         if noise_reduction not in NOISE_REDUCTION_MODES:
-            raise ValueError(
-                f"noise_reduction must be one of {NOISE_REDUCTION_MODES}, got: {noise_reduction!r}"
-            )
+            raise ValueError(f"noise_reduction must be one of {NOISE_REDUCTION_MODES}, got: {noise_reduction!r}")
 
         # OpenAI Realtime API configuration
         self._sip_sample_rate = 8000  # SIP uses 8kHz
@@ -140,7 +137,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
         self._organization = organization or os.getenv("OPENAI_ORGANIZATION") or os.getenv("OPENAI_ORG_ID")
         self._instructions = instructions
         self._greeting = greeting
-        self._ws: Optional[ClientConnection] = None
+        self._ws: ClientConnection | None = None
         self._ws_url = ws_endpoint.rstrip("/")
 
         # Audio never blocks the WebSocket reader (see AudioChunkQueue); events
@@ -152,8 +149,8 @@ class OpenAIRealtimeClient(AiDuplexBase):
         self._stop_event = asyncio.Event()
         self._session_created_event = asyncio.Event()
         self._session_updated_event = asyncio.Event()
-        self._connect_error: Optional[str] = None
-        self._message_handler_task: Optional[asyncio.Task[None]] = None
+        self._connect_error: str | None = None
+        self._message_handler_task: asyncio.Task[None] | None = None
 
         # Stats for debugging
         self._audio_frames_sent = 0
@@ -195,10 +192,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             self._connect_error = None
 
             # Start message handler task first
-            self._message_handler_task = asyncio.create_task(
-                self._message_handler(),
-                name="openai-message-handler"
-            )
+            self._message_handler_task = asyncio.create_task(self._message_handler(), name="openai-message-handler")
 
             # Wait for session.created from OpenAI (or fail fast on error event)
             self._logger.info("Waiting for session.created from OpenAI...")
@@ -225,7 +219,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
                 model=self._model,
                 voice=self._voice,
                 has_project=bool(self._project),
-                has_organization=bool(self._organization)
+                has_organization=bool(self._organization),
             )
 
         except Exception as e:
@@ -285,6 +279,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
         # Log first few frames for debugging
         if self._audio_frames_sent < 3:
             import numpy as np
+
             samples_pcm16 = np.frombuffer(frame_20ms, dtype=np.int16)
             self._logger.info(
                 f"📤 Frame #{self._audio_frames_sent + 1}",
@@ -293,14 +288,11 @@ class OpenAIRealtimeClient(AiDuplexBase):
                 output_size=len(payload),
                 expected_output=expected_output,
                 pcm16_min=int(samples_pcm16.min()),
-                pcm16_max=int(samples_pcm16.max())
+                pcm16_max=int(samples_pcm16.max()),
             )
 
         # Send audio append message (base64 encoded as per OpenAI Realtime API spec)
-        message = {
-            "type": "input_audio_buffer.append",
-            "audio": base64.b64encode(payload).decode("utf-8")
-        }
+        message = {"type": "input_audio_buffer.append", "audio": base64.b64encode(payload).decode("utf-8")}
 
         await self._ws.send(json.dumps(message))
 
@@ -338,7 +330,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
                 self._logger.error("Event stream error", error=str(e))
                 break
 
-    async def update_session(self, config: Dict[str, Any]) -> None:
+    async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
         Args:
@@ -347,10 +339,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
         if not self._connected or not self._ws:
             raise ConnectionError("Not connected")
 
-        message = {
-            "type": "session.update",
-            "session": config
-        }
+        message = {"type": "session.update", "session": config}
 
         await self._ws.send(json.dumps(message))
         self._logger.info("Session updated")
@@ -368,7 +357,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             pong_waiter = await self._ws.ping()
             await asyncio.wait_for(pong_waiter, timeout=5.0)
             return True
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return False
 
     async def reconnect(self) -> None:
@@ -377,7 +366,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
         await asyncio.sleep(1.0)
         await self.connect()
 
-    def _build_headers(self) -> Dict[str, str]:
+    def _build_headers(self) -> dict[str, str]:
         """Build OpenAI request headers, including optional project/org scope."""
         headers = {"Authorization": f"Bearer {self._api_key}"}
         if self._project:
@@ -386,9 +375,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             headers["OpenAI-Organization"] = self._organization
         return headers
 
-    async def _wait_for_session_event(
-        self, event: asyncio.Event, name: str, timeout: float
-    ) -> None:
+    async def _wait_for_session_event(self, event: asyncio.Event, name: str, timeout: float) -> None:
         """Wait for an asyncio.Event or raise with the OpenAI error if one arrives first."""
         async with asyncio.timeout(timeout):
             while True:
@@ -398,19 +385,19 @@ class OpenAIRealtimeClient(AiDuplexBase):
                     raise ConnectionError(f"OpenAI rejected {name}: {self._connect_error}")
                 await asyncio.sleep(0.05)
 
-    def _audio_format_payload(self) -> Dict[str, Any]:
+    def _audio_format_payload(self) -> dict[str, Any]:
         """Return the session audio format object for the configured audio format."""
         if self._pcm16_mode:
             return {"type": self._audio_format, "rate": self._openai_sample_rate}
         return {"type": self._audio_format}
 
-    def _build_session_config(self) -> Dict[str, Any]:
+    def _build_session_config(self) -> dict[str, Any]:
         """Build the initial session.update event (GA schema)."""
-        noise_reduction: Optional[Dict[str, Any]] = None
+        noise_reduction: dict[str, Any] | None = None
         if self._noise_reduction != "none":
             noise_reduction = {"type": self._noise_reduction}
 
-        output: Dict[str, Any] = {"format": self._audio_format_payload()}
+        output: dict[str, Any] = {"format": self._audio_format_payload()}
         # An empty voice leaves the server-side default voice in place
         if self._voice:
             output["voice"] = self._voice
@@ -424,20 +411,14 @@ class OpenAIRealtimeClient(AiDuplexBase):
                 "audio": {
                     "input": {
                         "format": self._audio_format_payload(),
-                        "transcription": {
-                            "model": INPUT_TRANSCRIPTION_MODEL
-                        },
+                        "transcription": {"model": INPUT_TRANSCRIPTION_MODEL},
                         "noise_reduction": noise_reduction,
-                        "turn_detection": {
-                            "type": "semantic_vad",
-                            "create_response": True,
-                            "eagerness": "medium"
-                        }
+                        "turn_detection": {"type": "semantic_vad", "create_response": True, "eagerness": "medium"},
                     },
-                    "output": output
+                    "output": output,
                 },
-                "instructions": self._instructions
-            }
+                "instructions": self._instructions,
+            },
         }
 
     async def _configure_session(self) -> None:
@@ -451,7 +432,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             voice=self._voice,
             noise_reduction=self._noise_reduction,
             has_greeting=self._greeting is not None,
-            instructions_length=len(self._instructions)
+            instructions_length=len(self._instructions),
         )
 
         # Log the full config for debugging
@@ -472,28 +453,19 @@ class OpenAIRealtimeClient(AiDuplexBase):
         if not self._ws or not self._greeting:
             return
 
-        response: Dict[str, Any] = {
+        response: dict[str, Any] = {
             "instructions": self._greeting,
             "output_modalities": ["audio"],
-            "metadata": {
-                "response_purpose": "greeting"
-            }
+            "metadata": {"response_purpose": "greeting"},
         }
         if out_of_band:
             response["conversation"] = "none"
 
-        greeting_request = {
-            "type": "response.create",
-            "response": response
-        }
+        greeting_request = {"type": "response.create", "response": response}
 
         self._greeting_out_of_band_pending = out_of_band
         await self._ws.send(json.dumps(greeting_request))
-        self._logger.info(
-            "Greeting request sent",
-            out_of_band=out_of_band,
-            greeting_preview=self._greeting[:50]
-        )
+        self._logger.info("Greeting request sent", out_of_band=out_of_band, greeting_preview=self._greeting[:50])
 
     def _convert_downlink_audio(self, audio_bytes: bytes) -> bytes:
         """Convert a decoded output audio delta to PCM16 @ 8kHz.
@@ -530,10 +502,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
                 self._logger.warning("WebSocket connection closed")
                 self._connected = False
                 self._stop_event.set()
-                event = AiEvent(
-                    type=AiEventType.DISCONNECTED,
-                    timestamp=time.time()
-                )
+                event = AiEvent(type=AiEventType.DISCONNECTED, timestamp=time.time())
                 self._emit_event(event)
                 try:
                     self._audio_queue.put_nowait(b"")
@@ -543,7 +512,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             except Exception as e:
                 self._logger.error("Message handler error", error=str(e))
 
-    async def _process_message(self, data: Dict[str, Any]) -> None:
+    async def _process_message(self, data: dict[str, Any]) -> None:
         """Process WebSocket message.
 
         Args:
@@ -556,13 +525,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             # Signal that session is created
             self._session_created_event.set()
 
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.CONNECTED,
-                    data=data.get("session"),
-                    timestamp=time.time()
-                )
-            )
+            self._emit_event(AiEvent(type=AiEventType.CONNECTED, data=data.get("session"), timestamp=time.time()))
 
         elif msg_type == "session.updated":
             session_data = data.get("session", {})
@@ -578,31 +541,17 @@ class OpenAIRealtimeClient(AiDuplexBase):
             # Signal that session.updated received (for connect() to proceed)
             self._session_updated_event.set()
 
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.SESSION_UPDATED,
-                    data=session_data,
-                    timestamp=time.time()
-                )
-            )
+            self._emit_event(AiEvent(type=AiEventType.SESSION_UPDATED, data=session_data, timestamp=time.time()))
 
         elif msg_type == "input_audio_buffer.speech_started":
             # User started speaking - this is our barge-in signal
             self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "speech_started"},
-                    timestamp=time.time()
-                )
+                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_started"}, timestamp=time.time())
             )
 
         elif msg_type == "input_audio_buffer.speech_stopped":
             self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"event": "speech_stopped"},
-                    timestamp=time.time()
-                )
+                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "speech_stopped"}, timestamp=time.time())
             )
 
         elif msg_type == "conversation.item.input_audio_transcription.delta":
@@ -610,11 +559,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             delta_text = data.get("delta")
             self._logger.info(f"🎤 Transcription delta: {delta_text}")
             self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_PARTIAL,
-                    data={"text": delta_text},
-                    timestamp=time.time()
-                )
+                AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"text": delta_text}, timestamp=time.time())
             )
 
         elif msg_type == "conversation.item.input_audio_transcription.completed":
@@ -622,11 +567,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             transcript = data.get("transcript")
             self._logger.info(f"✅ Transcription completed: {transcript}")
             self._emit_event(
-                AiEvent(
-                    type=AiEventType.TRANSCRIPT_FINAL,
-                    data={"text": transcript},
-                    timestamp=time.time()
-                )
+                AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"text": transcript}, timestamp=time.time())
             )
 
         elif msg_type in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
@@ -665,14 +606,14 @@ class OpenAIRealtimeClient(AiDuplexBase):
                         f"📢 Received {self._audio_chunks_received} audio chunks ({self._audio_format})",
                         input_bytes=f"{chunk_size_in}B",
                         pcm16_8k=f"{chunk_size_pcm16}B",
-                        duration=f"{duration_ms:.1f}ms"
+                        duration=f"{duration_ms:.1f}ms",
                     )
                 elif self._audio_chunks_received <= 5:
                     self._logger.info(
                         f"📢 Chunk #{self._audio_chunks_received} ({self._audio_format})",
                         input_bytes=f"{chunk_size_in}B",
                         pcm16_8k=f"{chunk_size_pcm16}B",
-                        duration=f"{duration_ms:.1f}ms"
+                        duration=f"{duration_ms:.1f}ms",
                     )
 
         elif msg_type == "response.created":
@@ -681,14 +622,10 @@ class OpenAIRealtimeClient(AiDuplexBase):
 
         elif msg_type == "error":
             err = data.get("error", {}) or {}
-            if (
-                self._greeting_out_of_band_pending
-                and err.get("param") == "response.conversation"
-            ):
+            if self._greeting_out_of_band_pending and err.get("param") == "response.conversation":
                 # Gateway rejects out-of-band responses; resend the greeting in-conversation
                 self._logger.warning(
-                    "Out-of-band greeting rejected, resending in conversation",
-                    error=err.get("message")
+                    "Out-of-band greeting rejected, resending in conversation", error=err.get("message")
                 )
                 await self._send_greeting(out_of_band=False)
                 return
@@ -696,20 +633,14 @@ class OpenAIRealtimeClient(AiDuplexBase):
             # Surface to connect() so it fails fast instead of timing out
             if not self._session_updated_event.is_set():
                 self._connect_error = err_message
-            self._emit_event(
-                AiEvent(
-                    type=AiEventType.ERROR,
-                    error=err_message,
-                    timestamp=time.time()
-                )
-            )
+            self._emit_event(AiEvent(type=AiEventType.ERROR, error=err_message, timestamp=time.time()))
             self._logger.error("OpenAI error", error=err)
 
         else:
             # Log unhandled events for debugging
             self._logger.debug(f"Unhandled event: {msg_type}", data=data)
 
-    def _format_error_message(self, err: Dict[str, Any]) -> str:
+    def _format_error_message(self, err: dict[str, Any]) -> str:
         """Return a useful error string without logging credentials."""
         message = err.get("message") or "unknown error"
         code = err.get("code")

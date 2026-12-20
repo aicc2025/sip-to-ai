@@ -1,7 +1,7 @@
 """Mock AI client for testing."""
 
 import asyncio
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
 
 import structlog
 
@@ -11,12 +11,7 @@ from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType
 class MockDuplexClient(AiDuplexBase):
     """Mock AI client that echoes audio back with delay."""
 
-    def __init__(
-        self,
-        sample_rate: int = 8000,
-        frame_ms: int = 20,
-        echo_delay_ms: int = 100
-    ) -> None:
+    def __init__(self, sample_rate: int = 8000, frame_ms: int = 20, echo_delay_ms: int = 100) -> None:
         """Initialize mock client.
 
         Args:
@@ -40,10 +35,7 @@ class MockDuplexClient(AiDuplexBase):
         self._connected = True
         self._logger.info("Mock AI client connected")
 
-        await self._event_queue.put(AiEvent(
-            type=AiEventType.CONNECTED,
-            data={"status": "connected"}
-        ))
+        await self._event_queue.put(AiEvent(type=AiEventType.CONNECTED, data={"status": "connected"}))
 
     async def close(self) -> None:
         """Close mock AI connection."""
@@ -53,10 +45,7 @@ class MockDuplexClient(AiDuplexBase):
         self._connected = False
         self._logger.info("Mock AI client closed")
 
-        await self._event_queue.put(AiEvent(
-            type=AiEventType.DISCONNECTED,
-            data={"status": "disconnected"}
-        ))
+        await self._event_queue.put(AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"}))
 
     async def send_pcm16_8k(self, frame_20ms: bytes) -> None:
         """Send audio to mock AI (echo back after delay).

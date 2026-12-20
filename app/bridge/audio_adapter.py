@@ -1,7 +1,8 @@
 """Audio adapter between SIP and AI services."""
 
 import asyncio
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import structlog
 
@@ -19,11 +20,7 @@ class AudioAdapter:
     - Pass through to PJSUA2 (onFrameRequested)
     """
 
-    def __init__(
-        self,
-        uplink_capacity: int = 100,
-        downlink_capacity: int = 200
-    ) -> None:
+    def __init__(self, uplink_capacity: int = 100, downlink_capacity: int = 200) -> None:
         """Initialize audio adapter.
 
         Args:
@@ -35,7 +32,7 @@ class AudioAdapter:
         self._downlink_stream = StreamBuffer(downlink_capacity)
 
         # Accumulation buffer for downlink to avoid padding with zeros
-        self._pending_bytes = b''
+        self._pending_bytes = b""
 
         # Callbacks run when queued downlink audio is dropped (barge-in), so
         # transport-side buffers (e.g. the RTP send queue) are cleared as well
@@ -83,11 +80,7 @@ class AudioAdapter:
             self._uplink_stream.send_nowait(pcm16_frame)
 
             self._frames_received += 1
-            self._log_periodic(
-                self._frames_received,
-                AudioConstants.LOG_INTERVAL_FRAMES,
-                "🎙️ Received frames from SIP"
-            )
+            self._log_periodic(self._frames_received, AudioConstants.LOG_INTERVAL_FRAMES, "🎙️ Received frames from SIP")
 
         except asyncio.QueueFull:
             # Buffer full, drop frame
@@ -136,7 +129,7 @@ class AudioAdapter:
             offset = 0
             frames_sent = 0
             while offset + AudioConstants.PCM16_FRAME_SIZE <= len(self._pending_bytes):
-                frame = self._pending_bytes[offset:offset + AudioConstants.PCM16_FRAME_SIZE]
+                frame = self._pending_bytes[offset : offset + AudioConstants.PCM16_FRAME_SIZE]
                 await self._downlink_stream.send(frame)
                 if generation != self._clear_generation:
                     # Barge-in cleared the downlink while this chunk was being
@@ -153,10 +146,10 @@ class AudioAdapter:
             # Log frame processing
             if frames_sent > 0:
                 self._logger.debug(
-                    f"AI audio processed",
+                    "AI audio processed",
                     chunk_size=len(audio_chunk),
                     frames_sent=frames_sent,
-                    pending=len(self._pending_bytes)
+                    pending=len(self._pending_bytes),
                 )
 
         except Exception as e:
@@ -196,7 +189,7 @@ class AudioAdapter:
             Total number of frames dropped
         """
         self._clear_generation += 1
-        self._pending_bytes = b''
+        self._pending_bytes = b""
         dropped = self._downlink_stream.clear()
 
         for listener in self._downlink_clear_listeners:
@@ -213,11 +206,7 @@ class AudioAdapter:
         Returns:
             Statistics dictionary
         """
-        return {
-            "frames_received": self._frames_received,
-            "frames_sent": self._frames_sent,
-            "mode": "pcm16_passthrough"
-        }
+        return {"frames_received": self._frames_received, "frames_sent": self._frames_sent, "mode": "pcm16_passthrough"}
 
     async def close(self) -> None:
         """Close the audio adapter.
@@ -229,7 +218,7 @@ class AudioAdapter:
             if len(self._pending_bytes) < AudioConstants.PCM16_FRAME_SIZE:
                 # Pad final incomplete frame with silence
                 padding_size = AudioConstants.PCM16_FRAME_SIZE - len(self._pending_bytes)
-                padded_frame = self._pending_bytes + b'\x00' * padding_size
+                padded_frame = self._pending_bytes + b"\x00" * padding_size
                 try:
                     # Never block on close: the downlink consumer may already be gone
                     self._downlink_stream.send_nowait(padded_frame)
@@ -238,9 +227,9 @@ class AudioAdapter:
                 self._logger.debug(
                     "Flushed final incomplete frame",
                     original=len(self._pending_bytes),
-                    padded_to=AudioConstants.PCM16_FRAME_SIZE
+                    padded_to=AudioConstants.PCM16_FRAME_SIZE,
                 )
-            self._pending_bytes = b''
+            self._pending_bytes = b""
 
         await self._uplink_stream.close()
         await self._downlink_stream.close()

@@ -10,7 +10,8 @@ mimicking a real server (e.g. reply ``SettingsApplied`` after ``Settings``).
 """
 
 import asyncio
-from typing import Any, Callable, Iterable, List, Optional
+from collections.abc import Callable, Iterable
+from typing import Any
 
 # Sentinel pushed to terminate the async iteration (simulates a server close).
 _CLOSE = object()
@@ -21,9 +22,9 @@ class FakeWebSocket:
 
     def __init__(
         self,
-        responder: Optional[Callable[[Any], Optional[Iterable[Any]]]] = None,
+        responder: Callable[[Any], Iterable[Any] | None] | None = None,
     ) -> None:
-        self.sent: List[Any] = []
+        self.sent: list[Any] = []
         self.closed = False
         self._incoming: asyncio.Queue = asyncio.Queue()
         self._responder = responder
@@ -57,17 +58,17 @@ class FakeWebSocket:
 
     async def ping(self) -> "asyncio.Future":
         loop = asyncio.get_event_loop()
-        fut: "asyncio.Future" = loop.create_future()
+        fut: asyncio.Future = loop.create_future()
         fut.set_result(None)
         return fut
 
     # --- convenience views ----------------------------------------------
     @property
-    def sent_text(self) -> List[str]:
+    def sent_text(self) -> list[str]:
         return [m for m in self.sent if isinstance(m, str)]
 
     @property
-    def sent_binary(self) -> List[bytes]:
+    def sent_binary(self) -> list[bytes]:
         return [bytes(m) for m in self.sent if isinstance(m, (bytes, bytearray))]
 
 

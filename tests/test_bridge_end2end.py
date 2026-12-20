@@ -2,8 +2,8 @@
 
 import asyncio
 import time
+
 import pytest
-import numpy as np
 
 from app.bridge import AudioAdapter, CallSession
 from tests.mock_ai_client import MockDuplexClient
@@ -15,10 +15,7 @@ class TestAudioAdapter:
     @pytest.mark.asyncio
     async def test_pcm16_passthrough_uplink(self) -> None:
         """Test PCM16 passthrough for uplink (PJSUA2 -> AI)."""
-        adapter = AudioAdapter(
-            uplink_capacity=10,
-            downlink_capacity=10
-        )
+        adapter = AudioAdapter(uplink_capacity=10, downlink_capacity=10)
 
         # Generate test PCM16 frame from PJSUA2 (20ms at 8kHz = 320 bytes)
         pcm16_frame = bytes([0] * 320)  # PCM16 silence
@@ -28,13 +25,10 @@ class TestAudioAdapter:
 
         # Should have uplink audio available
         try:
-            uplink_audio = await asyncio.wait_for(
-                adapter.get_uplink_audio(),
-                timeout=1.0
-            )
+            uplink_audio = await asyncio.wait_for(adapter.get_uplink_audio(), timeout=1.0)
             # Should be 320 bytes (PCM16 passthrough)
             assert len(uplink_audio) == 320
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pytest.fail("No uplink audio received")
 
         await adapter.close()
@@ -43,14 +37,14 @@ class TestAudioAdapter:
     async def test_buffer_water_levels(self) -> None:
         """Test buffer water level management."""
         adapter = AudioAdapter(
-            uplink_capacity=5,    # Small buffers for testing
-            downlink_capacity=5
+            uplink_capacity=5,  # Small buffers for testing
+            downlink_capacity=5,
         )
 
         pcm16_frame = bytes([0] * 320)
 
         # Fill uplink buffer
-        for i in range(8):  # More than capacity
+        for _ in range(8):  # More than capacity
             adapter.on_rx_pcm16_8k(pcm16_frame)
 
         # Should not have more than capacity
@@ -64,7 +58,7 @@ class TestAudioAdapter:
                 frames_received += 1
                 if frames_received >= 5:  # Don't wait for more than capacity
                     break
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 break
 
         assert frames_received <= 5, f"Received {frames_received} frames, expected ≤5"
@@ -95,15 +89,9 @@ class TestCallSession:
         # Create components
         ai_client = MockDuplexClient(sample_rate=8000, frame_ms=20)
 
-        audio_adapter = AudioAdapter(
-            uplink_capacity=10,
-            downlink_capacity=10
-        )
+        audio_adapter = AudioAdapter(uplink_capacity=10, downlink_capacity=10)
 
-        session = CallSession(
-            audio_adapter=audio_adapter,
-            ai_client=ai_client
-        )
+        session = CallSession(audio_adapter=audio_adapter, ai_client=ai_client)
 
         # Start bridge
         start_time = time.time()

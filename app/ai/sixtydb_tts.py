@@ -26,7 +26,7 @@ Connection sequence:
 import asyncio
 import base64
 import json
-from typing import Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
 
 import structlog
 import websockets
@@ -48,14 +48,14 @@ class SixtyDBTTSClient:
     def __init__(
         self,
         api_key: str,
-        voice_id: Optional[str] = None,
+        voice_id: str | None = None,
         sample_rate: int = 8000,
         speed: float = 1.0,
         stability: int = 50,
         similarity: int = 75,
-        on_audio: Optional[Callable[[bytes], Awaitable[None]]] = None,
-        on_flush_complete: Optional[Callable[[], Awaitable[None]]] = None,
-        ws_url: Optional[str] = None,
+        on_audio: Callable[[bytes], Awaitable[None]] | None = None,
+        on_flush_complete: Callable[[], Awaitable[None]] | None = None,
+        ws_url: str | None = None,
     ) -> None:
         """Initialize the 60db TTS client.
 
@@ -86,12 +86,12 @@ class SixtyDBTTSClient:
         self._on_flush_complete = on_flush_complete
         self._ws_url = ws_url or self.WS_URL
 
-        self._ws: Optional[ClientConnection] = None
+        self._ws: ClientConnection | None = None
         self._connected = False
         # Single persistent synthesis context for the whole call.
         self._context_id = "sip-to-ai"
         self._context_ready = asyncio.Event()
-        self._receive_task: Optional[asyncio.Task[None]] = None
+        self._receive_task: asyncio.Task[None] | None = None
 
         self._logger = structlog.get_logger(__name__)
 
@@ -115,15 +115,13 @@ class SixtyDBTTSClient:
         self._connected = True
 
         # Start receiver first so connection_established / context_created are caught.
-        self._receive_task = asyncio.create_task(
-            self._receive_messages(), name="sixtydb-tts-receive"
-        )
+        self._receive_task = asyncio.create_task(self._receive_messages(), name="sixtydb-tts-receive")
 
         await self._send_create_context()
 
         try:
             await asyncio.wait_for(self._context_ready.wait(), timeout=10.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._logger.error("Timeout waiting for 60db context_created")
             raise
 
@@ -160,12 +158,8 @@ class SixtyDBTTSClient:
         if not text or not text.strip():
             return
 
-        await self._ws.send(
-            json.dumps({"send_text": {"context_id": self._context_id, "text": text}})
-        )
-        await self._ws.send(
-            json.dumps({"flush_context": {"context_id": self._context_id}})
-        )
+        await self._ws.send(json.dumps({"send_text": {"context_id": self._context_id, "text": text}}))
+        await self._ws.send(json.dumps({"flush_context": {"context_id": self._context_id}}))
         self._logger.info("Sent text to 60db TTS", chars=len(text))
 
     async def _receive_messages(self) -> None:
@@ -224,9 +218,7 @@ class SixtyDBTTSClient:
         self._connected = False
         try:
             try:
-                await self._ws.send(
-                    json.dumps({"close_context": {"context_id": self._context_id}})
-                )
+                await self._ws.send(json.dumps({"close_context": {"context_id": self._context_id}}))
             except Exception:
                 pass
 

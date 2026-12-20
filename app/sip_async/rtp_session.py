@@ -8,8 +8,8 @@ import asyncio
 import audioop
 import random
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import AsyncIterator, Callable, Optional
 
 import structlog
 
@@ -18,6 +18,7 @@ logger = structlog.get_logger(__name__)
 
 class PortBindError(Exception):
     """Raised when RTP port binding fails (port already in use)."""
+
     def __init__(self, port: int, original_error: Exception):
         self.port = port
         self.original_error = original_error
@@ -125,23 +126,16 @@ class RTPPacket:
         self.marker = bool(data[1] & 0x80)
         self.payload_type = data[1] & 0x7F
 
-        self.sequence = int.from_bytes(data[2:4], 'big')
-        self.timestamp = int.from_bytes(data[4:8], 'big')
-        self.ssrc = int.from_bytes(data[8:12], 'big')
+        self.sequence = int.from_bytes(data[2:4], "big")
+        self.timestamp = int.from_bytes(data[4:8], "big")
+        self.ssrc = int.from_bytes(data[8:12], "big")
 
         # Extract payload (skip header + CSRC)
         header_size = 12 + (self.csrc_count * 4)
         self.payload = data[header_size:]
 
     @staticmethod
-    def build(
-        payload: bytes,
-        seq: int,
-        timestamp: int,
-        ssrc: int,
-        pt: int = 0,
-        marker: bool = False
-    ) -> bytes:
+    def build(payload: bytes, seq: int, timestamp: int, ssrc: int, pt: int = 0, marker: bool = False) -> bytes:
         """Build RTP packet from components.
 
         Args:
@@ -167,13 +161,13 @@ class RTPPacket:
         packet.append(byte1)
 
         # Bytes 2-3: Sequence number
-        packet.extend(seq.to_bytes(2, 'big'))
+        packet.extend(seq.to_bytes(2, "big"))
 
         # Bytes 4-7: Timestamp
-        packet.extend(timestamp.to_bytes(4, 'big'))
+        packet.extend(timestamp.to_bytes(4, "big"))
 
         # Bytes 8-11: SSRC
-        packet.extend(ssrc.to_bytes(4, 'big'))
+        packet.extend(ssrc.to_bytes(4, "big"))
 
         # Payload
         packet.extend(payload)
@@ -184,14 +178,14 @@ class RTPPacket:
 class RTPProtocol(asyncio.DatagramProtocol):
     """Asyncio datagram protocol for receiving RTP packets."""
 
-    def __init__(self, session: 'RTPSession'):
+    def __init__(self, session: "RTPSession"):
         """Initialize RTP protocol.
 
         Args:
             session: Parent RTP session
         """
         self.session = session
-        self.transport: Optional[asyncio.DatagramTransport] = None
+        self.transport: asyncio.DatagramTransport | None = None
         self._logged_first_packet = False
         self._ignored_packets = 0
         self._invalid_packets = 0
@@ -303,12 +297,7 @@ class RTPSession:
     # Maximum gap between packets of a candidate source to count as steady
     LATCH_STEADY_GAP = 0.1
 
-    def __init__(
-        self,
-        local_port: int,
-        remote_addr: tuple[str, int],
-        config: Optional[RTPConfig] = None
-    ):
+    def __init__(self, local_port: int, remote_addr: tuple[str, int], config: RTPConfig | None = None):
         """Initialize RTP session.
 
         Args:
@@ -332,15 +321,15 @@ class RTPSession:
         self.timestamp = random.randint(0, 0xFFFFFFFF)
         self.ssrc = random.randint(0, 0xFFFFFFFF)
 
-        self.transport: Optional[asyncio.DatagramTransport] = None
+        self.transport: asyncio.DatagramTransport | None = None
         self._transport_lock = asyncio.Lock()
         self._running = False
 
         # Symmetric RTP (latching) state
         self._latched = False
-        self._latched_ssrc: Optional[int] = None
+        self._latched_ssrc: int | None = None
         self._latched_last_rx = 0.0
-        self._latch_candidate: Optional[tuple[tuple[str, int], int]] = None  # (addr, ssrc)
+        self._latch_candidate: tuple[tuple[str, int], int] | None = None  # (addr, ssrc)
         self._latch_count = 0
         self._latch_candidate_last_rx = 0.0
         # Sources of the previous SDP address (before a re-INVITE changed it)
@@ -396,7 +385,7 @@ class RTPSession:
             remote_addr=self.remote_addr,
         )
 
-    def observe_source(self, addr: tuple[str, int], ssrc: int, now: Optional[float] = None) -> bool:
+    def observe_source(self, addr: tuple[str, int], ssrc: int, now: float | None = None) -> bool:
         """Track the source of the caller's RTP (symmetric RTP) and filter sources.
 
         Called for each valid inbound packet (expected payload type). Rules:
@@ -436,10 +425,7 @@ class RTPSession:
             return True
 
         # Candidate tracking: same source and SSRC with no large gap
-        if (
-            self._latch_candidate == (source, ssrc)
-            and now - self._latch_candidate_last_rx <= self.LATCH_STEADY_GAP
-        ):
+        if self._latch_candidate == (source, ssrc) and now - self._latch_candidate_last_rx <= self.LATCH_STEADY_GAP:
             self._latch_count += 1
         else:
             self._latch_candidate = (source, ssrc)
@@ -543,17 +529,12 @@ class RTPSession:
         loop = asyncio.get_running_loop()
 
         try:
-            transport, protocol = await loop.create_datagram_endpoint(
-                lambda: RTPProtocol(self),
-                local_addr=('0.0.0.0', self.local_port)
+            transport, _protocol = await loop.create_datagram_endpoint(
+                lambda: RTPProtocol(self), local_addr=("0.0.0.0", self.local_port)
             )
         except OSError as e:
             # Port already in use or other bind error
-            logger.error(
-                "Failed to bind RTP port",
-                port=self.local_port,
-                error=str(e)
-            )
+            logger.error("Failed to bind RTP port", port=self.local_port, error=str(e))
             raise PortBindError(self.local_port, e) from e
 
         # Set transport with lock protection
@@ -565,7 +546,7 @@ class RTPSession:
             "RTP session started",
             local_port=self.local_port,
             remote_addr=self.remote_addr,
-            frame_ms=self.config.frame_ms
+            frame_ms=self.config.frame_ms,
         )
 
     async def run(self) -> None:
@@ -575,10 +556,7 @@ class RTPSession:
         try:
             async with asyncio.TaskGroup() as tg:
                 # Send loop with precise 20ms timing
-                tg.create_task(
-                    self._send_loop(),
-                    name=f"rtp-send-{self.local_port}"
-                )
+                tg.create_task(self._send_loop(), name=f"rtp-send-{self.local_port}")
                 # Receive is event-driven via DatagramProtocol
                 logger.info("RTP TaskGroup started")
 
@@ -588,16 +566,9 @@ class RTPSession:
 
         except* Exception as eg:
             # Unexpected exceptions
-            logger.error(
-                "RTP TaskGroup exceptions",
-                count=len(eg.exceptions),
-                local_port=self.local_port
-            )
+            logger.error("RTP TaskGroup exceptions", count=len(eg.exceptions), local_port=self.local_port)
             for exc in eg.exceptions:
-                logger.error(
-                    f"Exception: {type(exc).__name__}: {exc}",
-                    exc_info=exc
-                )
+                logger.error(f"Exception: {type(exc).__name__}: {exc}", exc_info=exc)
 
         finally:
             await self.stop()
@@ -618,22 +589,18 @@ class RTPSession:
         next_send_time = loop.time()
 
         # Pre-allocate silence frame
-        silence_pcm16 = b'\x00' * self.config.pcm16_frame_size
+        silence_pcm16 = b"\x00" * self.config.pcm16_frame_size
 
-        logger.info(
-            "RTP send loop started",
-            interval_ms=interval * 1000,
-            frame_samples=frame_samples
-        )
+        logger.info("RTP send loop started", interval_ms=interval * 1000, frame_samples=frame_samples)
 
         while self._running:
             # 1. Get audio data from queue (with timeout)
             try:
                 pcm_data = await asyncio.wait_for(
                     self.tx_queue.get(),
-                    timeout=interval * 0.5  # Wait max 10ms
+                    timeout=interval * 0.5,  # Wait max 10ms
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # No data - send silence
                 pcm_data = silence_pcm16
                 self._silence_frames += 1
@@ -654,7 +621,7 @@ class RTPSession:
                 seq=self.sequence_num,
                 timestamp=self.timestamp,
                 ssrc=self.ssrc,
-                pt=self.config.payload_type
+                pt=self.config.payload_type,
             )
 
             # Send with lock protection (thread-safe)
@@ -673,11 +640,7 @@ class RTPSession:
                             )
                     except (AttributeError, OSError) as e:
                         # Transport closed during send - stop gracefully
-                        logger.debug(
-                            "Transport closed during send",
-                            error=str(e),
-                            local_port=self.local_port
-                        )
+                        logger.debug("Transport closed during send", error=str(e), local_port=self.local_port)
                         break
 
             # 4. Update RTP state
@@ -691,11 +654,7 @@ class RTPSession:
 
             # Detect and correct large time drift
             if sleep_time > interval * 2:
-                logger.warning(
-                    "RTP timing drift detected",
-                    sleep_time=sleep_time,
-                    interval=interval
-                )
+                logger.warning("RTP timing drift detected", sleep_time=sleep_time, interval=interval)
                 next_send_time = now + interval
                 sleep_time = interval
 
@@ -707,7 +666,7 @@ class RTPSession:
                     "RTP send stats",
                     frames_sent=self._frames_sent,
                     silence_frames=self._silence_frames,
-                    silence_ratio=f"{100 * self._silence_frames / max(1, self._frames_sent):.1f}%"
+                    silence_ratio=f"{100 * self._silence_frames / max(1, self._frames_sent):.1f}%",
                 )
 
     async def receive_audio(self) -> AsyncIterator[bytes]:
@@ -733,7 +692,7 @@ class RTPSession:
                 logger.error("RTP receive_audio error", error=str(e))
                 break
 
-    async def receive_frame(self, timeout: float) -> Optional[bytes]:
+    async def receive_frame(self, timeout: float) -> bytes | None:
         """Receive one PCM16 audio frame, waiting at most timeout seconds.
 
         Args:
@@ -744,7 +703,7 @@ class RTPSession:
         """
         try:
             pcm_data = await asyncio.wait_for(self.rx_queue.get(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return None
         self._frames_received += 1
         return pcm_data
@@ -777,5 +736,5 @@ class RTPSession:
             frames_sent=self._frames_sent,
             frames_received=self._frames_received,
             invalid_packets=self.invalid_packets,
-            rejected_source_packets=self.rejected_source_packets
+            rejected_source_packets=self.rejected_source_packets,
         )

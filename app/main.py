@@ -4,11 +4,9 @@ import asyncio
 import logging
 import signal
 import sys
-from typing import Optional
+from pathlib import Path
 
 import structlog
-
-from pathlib import Path
 
 from app.ai.deepgram_agent import DeepgramAgentClient
 from app.ai.duplex_base import AiDuplexClient
@@ -17,14 +15,14 @@ from app.ai.grok_voice import GrokVoiceClient
 from app.ai.openai_realtime import OpenAIRealtimeClient
 from app.bridge import AudioAdapter, CallSession
 from app.config import config
-from app.utils.agent_config import AgentConfig
 from app.sip_async import AsyncCall, AsyncSIPServer
+from app.utils.agent_config import AgentConfig
 
 
 def setup_logging() -> None:
     """Configure structured logging with file output."""
-    from pathlib import Path
     from datetime import datetime
+    from pathlib import Path
 
     # Create logs directory
     log_dir = Path("logs")
@@ -42,11 +40,7 @@ def setup_logging() -> None:
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
 
     # Configure root logger
-    logging.basicConfig(
-        format="%(message)s",
-        level=log_level,
-        handlers=[console_handler, file_handler]
-    )
+    logging.basicConfig(format="%(message)s", level=log_level, handlers=[console_handler, file_handler])
 
     # Configure structlog
     processors: list[structlog.typing.Processor] = [
@@ -76,7 +70,7 @@ def setup_logging() -> None:
     logger.info(f"Logging to file: {log_file}")
 
 
-def _load_agent_config(logger: structlog.BoundLogger) -> tuple[str, Optional[str]]:
+def _load_agent_config(logger: structlog.BoundLogger) -> tuple[str, str | None]:
     """Load agent configuration from YAML file.
 
     Args:
@@ -99,7 +93,7 @@ def _load_agent_config(logger: structlog.BoundLogger) -> tuple[str, Optional[str
         "Loading agent prompts from YAML",
         file_path=config.ai.agent_prompt_file,
         resolved_path=str(yaml_path),
-        exists=yaml_path.exists()
+        exists=yaml_path.exists(),
     )
 
     agent_config = AgentConfig.from_yaml(yaml_path)
@@ -136,7 +130,7 @@ def create_ai_client() -> AiDuplexClient:
             has_organization=bool(config.ai.openai_organization),
             has_greeting=greeting is not None,
             instructions_length=len(instructions),
-            greeting_preview=greeting[:50] if greeting else None
+            greeting_preview=greeting[:50] if greeting else None,
         )
 
         client = OpenAIRealtimeClient(
@@ -149,7 +143,7 @@ def create_ai_client() -> AiDuplexClient:
             instructions=instructions,
             greeting=greeting,
             audio_format=config.ai.openai_audio_format,
-            noise_reduction=config.ai.openai_noise_reduction
+            noise_reduction=config.ai.openai_noise_reduction,
         )
         logger.info("OpenAI client instance created")
         return client
@@ -160,19 +154,14 @@ def create_ai_client() -> AiDuplexClient:
 
         # FAIL-FIRST: YAML prompt file is REQUIRED for Deepgram
         if not config.ai.agent_prompt_file:
-            raise ValueError(
-                "Agent prompt file is required. "
-                "Set AGENT_PROMPT_FILE=agent_config.yaml"
-            )
+            raise ValueError("Agent prompt file is required. Set AGENT_PROMPT_FILE=agent_config.yaml")
 
         # Load agent configuration (required for Deepgram)
         instructions, greeting = _load_agent_config(logger)
 
         # Validate 60db voice configuration if selected as the speak provider.
         if config.ai.speak_provider == "60db" and not config.ai.sixtydb_api_key:
-            raise ValueError(
-                "SPEAK_PROVIDER=60db requires SIXTYDB_API_KEY to be set"
-            )
+            raise ValueError("SPEAK_PROVIDER=60db requires SIXTYDB_API_KEY to be set")
 
         logger.info(
             "Using Deepgram Voice Agent client",
@@ -218,7 +207,7 @@ def create_ai_client() -> AiDuplexClient:
             voice=config.ai.gemini_voice,
             has_greeting=greeting is not None,
             instructions_length=len(instructions),
-            greeting_preview=greeting[:50] if greeting else None
+            greeting_preview=greeting[:50] if greeting else None,
         )
 
         return GeminiLiveClient(
@@ -226,7 +215,7 @@ def create_ai_client() -> AiDuplexClient:
             model=config.ai.gemini_model,
             voice=config.ai.gemini_voice,
             instructions=instructions,
-            greeting=greeting
+            greeting=greeting,
         )
 
     elif vendor == "grok":
@@ -257,7 +246,7 @@ def create_ai_client() -> AiDuplexClient:
         raise ValueError(f"Unsupported AI vendor: {vendor}")
 
 
-async def run_real_mode(stop_event: Optional[asyncio.Event] = None) -> None:
+async def run_real_mode(stop_event: asyncio.Event | None = None) -> None:
     """Run in real mode with actual SIP and AI services.
 
     Each incoming call will create its own AI client and bridge.
@@ -275,43 +264,27 @@ async def run_real_mode(stop_event: Optional[asyncio.Event] = None) -> None:
         Args:
             call: AsyncCall instance
         """
-        logger.info(
-            "Incoming call - setting up resources",
-            call_id=call.call_id
-        )
+        logger.info("Incoming call - setting up resources", call_id=call.call_id)
 
         try:
             # Create AudioAdapter for this call
             audio_adapter = AudioAdapter(
-                uplink_capacity=config.audio.uplink_buf_frames,
-                downlink_capacity=config.audio.downlink_buf_frames
+                uplink_capacity=config.audio.uplink_buf_frames, downlink_capacity=config.audio.downlink_buf_frames
             )
 
             # Create AI client for this call
             ai_client = create_ai_client()
 
             # Create CallSession
-            call_session = CallSession(
-                audio_adapter=audio_adapter,
-                ai_client=ai_client
-            )
+            call_session = CallSession(audio_adapter=audio_adapter, ai_client=ai_client)
 
             # Setup call with these components
             await call.setup(audio_adapter, call_session)
 
-            logger.info(
-                "Call resources created",
-                call_id=call.call_id,
-                ai_vendor=config.ai.vendor
-            )
+            logger.info("Call resources created", call_id=call.call_id, ai_vendor=config.ai.vendor)
 
         except Exception as e:
-            logger.error(
-                "Failed to setup call resources",
-                call_id=call.call_id,
-                error=str(e),
-                exc_info=True
-            )
+            logger.error("Failed to setup call resources", call_id=call.call_id, error=str(e), exc_info=True)
             raise
 
     # Create and run SIP server
@@ -319,14 +292,14 @@ async def run_real_mode(stop_event: Optional[asyncio.Event] = None) -> None:
         host=config.sip.domain,
         port=config.sip.port,
         call_callback=on_incoming_call,
-        ai_connect_timeout=float(config.system.ai_connection_timeout_sec)
+        ai_connect_timeout=float(config.system.ai_connection_timeout_sec),
     )
 
     logger.info(
         "SIP server ready - waiting for INVITE requests",
         host=config.sip.domain,
         port=config.sip.port,
-        ai_vendor=config.ai.vendor
+        ai_vendor=config.ai.vendor,
     )
 
     stop_event = stop_event or asyncio.Event()
@@ -334,10 +307,7 @@ async def run_real_mode(stop_event: Optional[asyncio.Event] = None) -> None:
     stop_task = asyncio.create_task(stop_event.wait(), name="shutdown-wait")
 
     try:
-        done, _ = await asyncio.wait(
-            {server_task, stop_task},
-            return_when=asyncio.FIRST_COMPLETED
-        )
+        done, _ = await asyncio.wait({server_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
         if stop_task in done:
             logger.info("Shutting down - hanging up active calls")
     finally:
@@ -356,11 +326,7 @@ async def main() -> None:
     """Main application entry point - starts SIP endpoint with AI bridge."""
     logger = structlog.get_logger(__name__)
 
-    logger.info(
-        "SIP-to-AI Bridge starting",
-        version="0.4.0",
-        ai_vendor=config.ai.vendor
-    )
+    logger.info("SIP-to-AI Bridge starting", version="0.4.0", ai_vendor=config.ai.vendor)
 
     # Graceful shutdown on SIGINT/SIGTERM: the handler only sets an event, so
     # calls are hung up (BYE sent) from the event loop before exit. A second
@@ -399,13 +365,9 @@ def cli() -> None:
     parser = argparse.ArgumentParser(
         description="SIP-to-AI Bridge: Bidirectional audio bridge between SIP and AI services"
     )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version="%(prog)s 0.4.0"
-    )
+    parser.add_argument("--version", action="version", version="%(prog)s 0.4.0")
 
-    args = parser.parse_args()
+    parser.parse_args()
 
     logger = structlog.get_logger(__name__)
     logger.info("Starting SIP-to-AI Bridge")

@@ -10,7 +10,8 @@ while an earlier socket of the session is still open.
 import asyncio
 import base64
 import json
-from typing import Any, AsyncIterator, Optional
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 import websockets
@@ -25,18 +26,22 @@ _AUDIO_24K = b"\x01\x00" * 480
 
 
 def _audio_message() -> str:
-    return json.dumps({
-        "serverContent": {
-            "modelTurn": {
-                "parts": [{
-                    "inlineData": {
-                        "mimeType": "audio/pcm;rate=24000",
-                        "data": base64.b64encode(_AUDIO_24K).decode(),
-                    }
-                }]
+    return json.dumps(
+        {
+            "serverContent": {
+                "modelTurn": {
+                    "parts": [
+                        {
+                            "inlineData": {
+                                "mimeType": "audio/pcm;rate=24000",
+                                "data": base64.b64encode(_AUDIO_24K).decode(),
+                            }
+                        }
+                    ]
+                }
             }
         }
-    })
+    )
 
 
 class FakeGeminiServer:
@@ -81,9 +86,7 @@ class FakeGeminiServer:
         index = len(self.conns)
         self.conns.append(ws)
         await ws.send(json.dumps({"setupComplete": {}}))
-        await ws.send(json.dumps({
-            "sessionResumptionUpdate": {"newHandle": f"handle-{index}", "resumable": True}
-        }))
+        await ws.send(json.dumps({"sessionResumptionUpdate": {"newHandle": f"handle-{index}", "resumable": True}}))
         try:
             async for raw in ws:
                 self.received.append((index, json.loads(raw)))
@@ -157,7 +160,7 @@ class _Consumers:
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
 
-def _resume_handle(setup: dict[str, Any]) -> Optional[str]:
+def _resume_handle(setup: dict[str, Any]) -> str | None:
     return setup.get("sessionResumption", {}).get("handle")
 
 

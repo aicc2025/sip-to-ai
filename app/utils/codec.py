@@ -1,8 +1,9 @@
 """Audio codec for μ-law/A-law to PCM16 conversion."""
 
+from typing import ClassVar, Literal
+
 import numpy as np
 import numpy.typing as npt
-from typing import ClassVar, Literal
 
 
 class Codec:
@@ -32,7 +33,7 @@ class Codec:
             PCM16 encoded audio data
         """
         # Create lookup table for performance
-        if not hasattr(Codec, '_ulaw_table'):
+        if not hasattr(Codec, "_ulaw_table"):
             Codec._ulaw_table = Codec._create_ulaw_table()
 
         # Vectorized conversion using numpy
@@ -51,7 +52,7 @@ class Codec:
             μ-law encoded audio data
         """
         # Create inverse lookup table for performance
-        if not hasattr(Codec, '_pcm_to_ulaw_table'):
+        if not hasattr(Codec, "_pcm_to_ulaw_table"):
             Codec._pcm_to_ulaw_table = Codec._create_pcm_to_ulaw_table()
 
         # Vectorized conversion
@@ -78,7 +79,7 @@ class Codec:
             PCM16 encoded audio data
         """
         # Create lookup table for performance
-        if not hasattr(Codec, '_alaw_table'):
+        if not hasattr(Codec, "_alaw_table"):
             Codec._alaw_table = Codec._create_alaw_table()
 
         # Vectorized conversion
@@ -313,7 +314,7 @@ def resample_pcm16(data: bytes, from_rate: int, to_rate: int) -> bytes:
         # Equivalent to mode="same", but also keeps the input length when the
         # input is shorter than the filter (mode="same" returns max(len, taps)).
         start = (taps - 1) // 2
-        samples = np.convolve(samples, h, mode="full")[start:start + len(samples)]
+        samples = np.convolve(samples, h, mode="full")[start : start + len(samples)]
 
     # Calculate resampling ratio
     ratio = to_rate / from_rate

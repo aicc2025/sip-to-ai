@@ -27,18 +27,23 @@ class _ConnectSpy:
 def _make_client(module_path: str):
     if module_path == "app.ai.deepgram_agent":
         from app.ai.deepgram_agent import DeepgramAgentClient
+
         return DeepgramAgentClient(api_key="dg")
     if module_path == "app.ai.sixtydb_tts":
         from app.ai.sixtydb_tts import SixtyDBTTSClient
+
         return SixtyDBTTSClient(api_key="k")
     if module_path == "app.ai.openai_realtime":
         from app.ai.openai_realtime import OpenAIRealtimeClient
+
         return OpenAIRealtimeClient(api_key="k")
     if module_path == "app.ai.gemini_live":
         from app.ai.gemini_live import GeminiLiveClient
+
         return GeminiLiveClient(api_key="k")
     if module_path == "app.ai.grok_voice":
         from app.ai.grok_voice import GrokVoiceClient
+
         return GrokVoiceClient(api_key="k")
     raise AssertionError(module_path)
 
@@ -59,7 +64,7 @@ async def test_connect_passes_proxy_none(module_path, monkeypatch) -> None:
     monkeypatch.setattr(f"{module_path}.websockets.connect", spy)
 
     client = _make_client(module_path)
-    with pytest.raises(BaseException):
+    with pytest.raises((ConnectionError, _StopConnect)):
         await client.connect()
 
     assert spy.kwargs is not None, "websockets.connect was never called"

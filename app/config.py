@@ -1,16 +1,13 @@
 """Configuration module for SIP-to-AI bridge."""
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Literal, Optional, TypeVar
+from typing import Literal
 
 from dotenv import load_dotenv
 
-
 load_dotenv()
-
-
-_N = TypeVar("_N", int, float)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -25,7 +22,7 @@ def _env_bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false/1/0/yes/no, got: {raw!r}")
 
 
-def _optional_number(name: str, cast: Callable[[str], _N]) -> Optional[_N]:
+def _optional_number[N: (int, float)](name: str, cast: Callable[[str], N]) -> N | None:
     """Read an optional numeric env var; unset/blank -> None (setting not sent)."""
     raw = os.getenv(name, "").strip()
     if not raw:
@@ -48,8 +45,8 @@ class AudioConfig:
     """
 
     # Fixed audio parameters (not configurable)
-    FRAME_MS: int = 20      # Fixed: 20ms telephony standard
-    SAMPLE_RATE: int = 8000 # Fixed: 8kHz telephony standard
+    FRAME_MS: int = 20  # Fixed: 20ms telephony standard
+    SAMPLE_RATE: int = 8000  # Fixed: 8kHz telephony standard
 
     # Buffer configuration (configurable)
     uplink_buf_frames: int = 100
@@ -83,12 +80,12 @@ class AudioConfig:
     @property
     def bytes_per_frame_sip_pcm16(self) -> int:
         """Bytes per frame for SIP in PCM16 format (PJSUA2 interface).
-        
+
         Returns:
             320 bytes for 20ms @ 8kHz PCM16
         """
         return self.frame_size_sip * 2
-    
+
     @property
     def bytes_per_frame_sip(self) -> int:
         """Bytes per frame for SIP (PCM16). Alias for bytes_per_frame_sip_pcm16."""
@@ -97,12 +94,12 @@ class AudioConfig:
     @property
     def bytes_per_frame_ai_g711(self) -> int:
         """Bytes per frame for AI in G.711 format (OpenAI Realtime).
-        
+
         Returns:
             160 bytes for 20ms @ 8kHz G.711
         """
         return self.frame_size_ai
-    
+
     @property
     def bytes_per_frame_ai(self) -> int:
         """Bytes per frame for AI (G.711). Alias for bytes_per_frame_ai_g711."""
@@ -142,10 +139,10 @@ class AIConfig:
     deepgram_speak_model: str = "flux-kit-en"  # TTS voice (when speak_provider=deepgram)
     deepgram_llm_model: str = "gpt-4o-mini"  # LLM model for agent
     # Optional Flux turn-detection / TTS tuning; None = not sent (Deepgram defaults)
-    deepgram_eot_threshold: Optional[float] = None
-    deepgram_eager_eot_threshold: Optional[float] = None
-    deepgram_eot_timeout_ms: Optional[int] = None
-    deepgram_speak_speed: Optional[float] = None
+    deepgram_eot_threshold: float | None = None
+    deepgram_eager_eot_threshold: float | None = None
+    deepgram_eot_timeout_ms: int | None = None
+    deepgram_speak_speed: float | None = None
     # Let the caller interrupt the agent (Flux only). Disable on speakerphone/no-AEC lines.
     deepgram_barge_in: bool = True
 
@@ -214,21 +211,16 @@ class Config:
         # Deepgram voice (which would mask a 60db misconfiguration).
         speak_provider = os.getenv("SPEAK_PROVIDER", "deepgram").lower()
         if speak_provider not in ("deepgram", "60db"):
-            raise ValueError(
-                f"SPEAK_PROVIDER must be 'deepgram' or '60db', got: {speak_provider!r}"
-            )
+            raise ValueError(f"SPEAK_PROVIDER must be 'deepgram' or '60db', got: {speak_provider!r}")
 
         openai_audio_format = os.getenv("OPENAI_AUDIO_FORMAT", "pcmu").lower()
         if openai_audio_format not in ("pcmu", "pcm16"):
-            raise ValueError(
-                f"OPENAI_AUDIO_FORMAT must be 'pcmu' or 'pcm16', got: {openai_audio_format!r}"
-            )
+            raise ValueError(f"OPENAI_AUDIO_FORMAT must be 'pcmu' or 'pcm16', got: {openai_audio_format!r}")
 
         openai_noise_reduction = os.getenv("OPENAI_NOISE_REDUCTION", "near_field").lower()
         if openai_noise_reduction not in ("near_field", "far_field", "none"):
             raise ValueError(
-                "OPENAI_NOISE_REDUCTION must be 'near_field', 'far_field' or 'none', "
-                f"got: {openai_noise_reduction!r}"
+                f"OPENAI_NOISE_REDUCTION must be 'near_field', 'far_field' or 'none', got: {openai_noise_reduction!r}"
             )
 
         self.ai = AIConfig(
@@ -253,9 +245,7 @@ class Config:
             deepgram_barge_in=_env_bool("DEEPGRAM_BARGE_IN", True),
             speak_provider=speak_provider,  # type: ignore
             sixtydb_api_key=os.getenv("SIXTYDB_API_KEY", ""),
-            sixtydb_voice_id=os.getenv(
-                "SIXTYDB_VOICE_ID", "fbb75ed2-975a-40c7-9e06-38e30524a9a1"
-            ),
+            sixtydb_voice_id=os.getenv("SIXTYDB_VOICE_ID", "fbb75ed2-975a-40c7-9e06-38e30524a9a1"),
             gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-live"),
             gemini_voice=os.getenv("GEMINI_VOICE", "Puck"),

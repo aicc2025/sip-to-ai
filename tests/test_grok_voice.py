@@ -19,7 +19,9 @@ class TestGrokConfig:
         with patch.dict(os.environ, {"AI_VENDOR": "grok", "XAI_API_KEY": "x"}, clear=False):
             # Re-import to pick up the new env
             from importlib import reload
+
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.vendor == "grok"
 
@@ -27,7 +29,9 @@ class TestGrokConfig:
         """Grok config defaults match the spec."""
         with patch.dict(os.environ, {"AI_VENDOR": "grok", "XAI_API_KEY": "x"}, clear=False):
             from importlib import reload
+
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.grok_model == "grok-voice-3.0"
             assert cfg_module.config.ai.grok_voice == "eve"
@@ -44,7 +48,9 @@ class TestGrokConfig:
         }
         with patch.dict(os.environ, env, clear=False):
             from importlib import reload
+
             from app import config as cfg_module
+
             reload(cfg_module)
             assert cfg_module.config.ai.grok_model == "grok-voice-fast-1.0"
             assert cfg_module.config.ai.grok_voice == "rex"
@@ -148,8 +154,8 @@ class TestGrokMessageProcessing:
 
     @pytest.mark.asyncio
     async def test_session_created_sets_event_and_emits_connected(self) -> None:
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
         await client._process_message({"type": "session.created", "session": {"id": "s1"}})
@@ -162,8 +168,8 @@ class TestGrokMessageProcessing:
     async def test_conversation_created_sets_event_and_emits_connected(self) -> None:
         # The live xAI realtime API uses conversation.created as the connection-ready
         # signal, not session.created. Verified against api.x.ai 2026-05-04.
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
         await client._process_message({"type": "conversation.created", "conversation": {"id": "c1"}})
@@ -187,8 +193,8 @@ class TestGrokMessageProcessing:
 
     @pytest.mark.asyncio
     async def test_session_updated_sets_event_and_emits(self) -> None:
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
         await client._process_message({"type": "session.updated", "session": {}})
@@ -204,18 +210,20 @@ class TestGrokMessageProcessing:
         client = GrokVoiceClient(api_key="k")
         # 160 bytes mu-law silence (0x7F is ~zero in mu-law)
         ulaw = bytes([0x7F] * 160)
-        await client._process_message({
-            "type": "response.output_audio.delta",
-            "delta": base64.b64encode(ulaw).decode("utf-8"),
-        })
+        await client._process_message(
+            {
+                "type": "response.output_audio.delta",
+                "delta": base64.b64encode(ulaw).decode("utf-8"),
+            }
+        )
 
         chunk = client._audio_queue.get_nowait()
         assert len(chunk) == 320  # PCM16 = 2x mu-law
 
     @pytest.mark.asyncio
     async def test_speech_started_emits_partial_event(self) -> None:
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
         await client._process_message({"type": "input_audio_buffer.speech_started"})
@@ -226,14 +234,16 @@ class TestGrokMessageProcessing:
 
     @pytest.mark.asyncio
     async def test_transcription_completed_emits_final(self) -> None:
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
-        await client._process_message({
-            "type": "conversation.item.input_audio_transcription.completed",
-            "transcript": "hello world",
-        })
+        await client._process_message(
+            {
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "hello world",
+            }
+        )
 
         evt = client._event_queue.get_nowait()
         assert evt.type == AiEventType.TRANSCRIPT_FINAL
@@ -241,14 +251,16 @@ class TestGrokMessageProcessing:
 
     @pytest.mark.asyncio
     async def test_error_event_emitted(self) -> None:
-        from app.ai.grok_voice import GrokVoiceClient
         from app.ai.duplex_base import AiEventType
+        from app.ai.grok_voice import GrokVoiceClient
 
         client = GrokVoiceClient(api_key="k")
-        await client._process_message({
-            "type": "error",
-            "error": {"message": "bad thing"},
-        })
+        await client._process_message(
+            {
+                "type": "error",
+                "error": {"message": "bad thing"},
+            }
+        )
 
         evt = client._event_queue.get_nowait()
         assert evt.type == AiEventType.ERROR
@@ -359,9 +371,7 @@ class TestGrokLifecycle:
     """Tests for connect/close/message-handler integration."""
 
     @pytest.mark.asyncio
-    async def test_connect_completes_after_session_created_and_updated(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_connect_completes_after_session_created_and_updated(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.ai import grok_voice
         from app.ai.grok_voice import GrokVoiceClient
 
@@ -389,9 +399,7 @@ class TestGrokLifecycle:
         await client.close()
 
     @pytest.mark.asyncio
-    async def test_connect_sends_greeting_when_set(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_connect_sends_greeting_when_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.ai import grok_voice
         from app.ai.grok_voice import GrokVoiceClient
 
@@ -471,15 +479,19 @@ class TestGrokFactory:
         }
         with patch.dict(os.environ, env, clear=False):
             from importlib import reload
+
             from app import config as cfg_module
+
             reload(cfg_module)
             # Re-import main so it picks up the reloaded config singleton
             from app import main as main_module
+
             reload(main_module)
 
             client = main_module.create_ai_client()
 
         from app.ai.grok_voice import GrokVoiceClient
+
         assert isinstance(client, GrokVoiceClient)
         assert client._model == "grok-voice-3.0"
         assert client._voice == "eve"
@@ -493,9 +505,12 @@ class TestGrokFactory:
         env = {"AI_VENDOR": "grok", "XAI_API_KEY": ""}
         with patch.dict(os.environ, env, clear=False):
             from importlib import reload
+
             from app import config as cfg_module
+
             reload(cfg_module)
             from app import main as main_module
+
             reload(main_module)
 
             with pytest.raises(ValueError, match="Grok API key"):
