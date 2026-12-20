@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import websockets
@@ -239,6 +240,16 @@ class DeepgramAgentClient(WebSocketDuplexClient):
 
         # KeepAlive task - send periodic KeepAlive messages
         self._keepalive_task: asyncio.Task[None] | None = None
+
+        self._json_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
+            "UserStartedSpeaking": self._handle_user_started_speaking,
+            "AgentStartedSpeaking": self._handle_agent_started_speaking,
+            "AgentAudioDone": self._handle_agent_audio_done,
+            "Error": self._handle_error,
+            "SettingsApplied": self._handle_settings_applied,
+            "Welcome": self._handle_welcome,
+            "ConversationText": self._handle_conversation_text,
+        }
 
         # Validate configuration
         if audio_format != "mulaw":
@@ -585,75 +596,82 @@ class DeepgramAgentClient(WebSocketDuplexClient):
         # caller's audio is forwarded to Deepgram again (after the tail guard).
         self._agent_speaking = False
 
+    def _log_json_message(self, msg_type: Any, data: dict[str, Any]) -> None:
+        """Log an incoming Deepgram event at the appropriate level."""
+        if msg_type == "LatencyReport":
+            # Sent many times per turn; keep at debug to avoid flooding.
+            self._logger.debug("Deepgram latency report", payload=data)
+        elif msg_type == "Warning":
+            self._logger.warning("Deepgram warning", payload=data)
+        elif msg_type not in ("ConversationText", "History", "Welcome"):
+            self._logger.info("Deepgram event", event_type=msg_type)
+
     async def _handle_json_message(self, message: str) -> None:
-        """Handle JSON message from Deepgram.
+        """Handle a JSON message from Deepgram.
 
         Args:
             message: JSON message string
         """
         try:
             data = json.loads(message)
-            msg_type = data.get("type")
-            if msg_type == "LatencyReport":
-                # Sent many times per turn; keep at debug to avoid flooding.
-                self._logger.debug("Deepgram latency report", payload=data)
-            elif msg_type == "Warning":
-                self._logger.warning("Deepgram warning", payload=data)
-            elif msg_type not in ("ConversationText", "History", "Welcome"):
-                self._logger.info("Deepgram event", event_type=msg_type)
+        except json.JSONDecodeError as e:
+            self._logger.error("Failed to decode JSON message", error=str(e))
+            return
+        if not isinstance(data, dict):
+            self._logger.error("Failed to handle JSON message", error="Message is not a JSON object")
+            return
 
-            if msg_type == "UserStartedSpeaking":
-                # Server-side barge-in: Deepgram stops the agent. Mark it silent;
-                # the bridge flushes queued audio via the BARGE_IN event below.
-                if self._speak_provider != "60db":
-                    self._agent_speaking = False
-                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "user_started_speaking"}))
+        msg_type = data.get("type")
+        self._log_json_message(msg_type, data)
+        handler = self._json_handlers.get(msg_type) if isinstance(msg_type, str) else None
+        if handler is not None:
+            await handler(data)
 
-            elif msg_type == "AgentStartedSpeaking":
-                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "agent_started_speaking"}))
+    async def _handle_user_started_speaking(self, data: dict[str, Any]) -> None:
+        # Server-side barge-in: Deepgram stops the agent. Mark it silent;
+        # the bridge flushes queued audio via the BARGE_IN event below.
+        if self._speak_provider != "60db":
+            self._agent_speaking = False
+        self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "user_started_speaking"}))
 
-            elif msg_type == "AgentAudioDone":
-                # When 60db is the voice, Deepgram's own audio is ignored, so its
-                # "done" signal must not clear the flag — 60db's flush_completed does.
-                if self._speak_provider != "60db":
-                    self._agent_speaking = False
-                if self._greeting_pending:
-                    # First AgentAudioDone = greeting finished; keep dropping for
-                    # the 2 s tail after the last greeting audio.
-                    self._greeting_pending = False
-                    self._greeting_guard_until = self._last_agent_audio_time + 2.0
-                self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"event": "agent_audio_done"}))
+    async def _handle_agent_started_speaking(self, data: dict[str, Any]) -> None:
+        self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_PARTIAL, data={"event": "agent_started_speaking"}))
 
-            elif msg_type == "Error":
-                error_msg = data.get("message", "Unknown error")
-                error_code = data.get("code", "unknown")
-                self._logger.error("Deepgram error", error=error_msg, code=error_code)
-                self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": error_msg, "code": error_code}))
+    async def _handle_agent_audio_done(self, data: dict[str, Any]) -> None:
+        # When 60db is the voice, Deepgram's own audio is ignored, so its
+        # "done" signal must not clear the flag — 60db's flush_completed does.
+        if self._speak_provider != "60db":
+            self._agent_speaking = False
+        if self._greeting_pending:
+            # First AgentAudioDone = greeting finished; keep dropping for
+            # the 2 s tail after the last greeting audio.
+            self._greeting_pending = False
+            self._greeting_guard_until = self._last_agent_audio_time + 2.0
+        self._emit_event(AiEvent(type=AiEventType.TRANSCRIPT_FINAL, data={"event": "agent_audio_done"}))
 
-            elif msg_type == "SettingsApplied":
-                self._settings_ready.set()
-                self._logger.info("Settings applied")
+    async def _handle_error(self, data: dict[str, Any]) -> None:
+        error_msg = data.get("message", "Unknown error")
+        error_code = data.get("code", "unknown")
+        self._logger.error("Deepgram error", error=error_msg, code=error_code)
+        self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": error_msg, "code": error_code}))
 
-            elif msg_type == "Welcome":
-                self._logger.info("Connected to Deepgram Voice Agent")
+    async def _handle_settings_applied(self, data: dict[str, Any]) -> None:
+        self._settings_ready.set()
+        self._logger.info("Settings applied")
 
-            elif msg_type == "ConversationText":
-                # Deepgram emits the conversation transcript for both sides:
-                #   {"type": "ConversationText", "role": "assistant"|"user", "content": "..."}
-                # When 60db is the voice, the assistant's text is what we synthesize.
-                role = data.get("role")
-                content = data.get("content", "")
-                self._logger.debug("Conversation text", role=role, content=content)
-                if self._speak_provider == "60db" and self._sixtydb is not None:
-                    if role == "assistant" and content.strip():
-                        await self._sixtydb.speak(content)
+    async def _handle_welcome(self, data: dict[str, Any]) -> None:
+        self._logger.info("Connected to Deepgram Voice Agent")
 
-            elif msg_type == "History":
-                # Conversation history (optional)
-                pass
-
-        except Exception as e:
-            self._logger.error("Failed to handle JSON message", error=str(e))
+    async def _handle_conversation_text(self, data: dict[str, Any]) -> None:
+        # Deepgram emits the conversation transcript for both sides:
+        #   {"type": "ConversationText", "role": "assistant"|"user", "content": "..."}
+        # When 60db is the voice, the assistant's text is what we synthesize.
+        role = data.get("role")
+        content = data.get("content", "")
+        self._logger.debug("Conversation text", role=role, content=content)
+        if self._speak_provider == "60db" and self._sixtydb is not None:
+            if role == "assistant" and content.strip():
+                await self._sixtydb.speak(content)
 
     async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.

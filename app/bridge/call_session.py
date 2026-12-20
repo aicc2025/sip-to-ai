@@ -195,7 +195,7 @@ class CallSession:
                     return
                 except Exception as e:
                     frame_errors += 1
-                    if not getattr(self._ai, "is_connected", True):
+                    if not self._ai.is_connected:
                         self._logger.warning(
                             "AI connection lost - stopping uplink",
                             error=describe_error(e),
@@ -214,8 +214,6 @@ class CallSession:
         except asyncio.CancelledError:
             self._logger.info(f"Uplink task cancelled after {frames_processed} frames")
             raise  # Propagate cancellation
-        except Exception as e:
-            self._logger.error(f"Uplink task fatal error: {e}", exc_info=True)
         finally:
             self._logger.info(f"🛑 Uplink task STOPPED (processed {frames_processed} frames)")
 
@@ -269,18 +267,12 @@ class CallSession:
         except asyncio.CancelledError:
             self._logger.info(f"AI events task cancelled after {events_received} events")
             raise  # Propagate cancellation
-        except Exception as e:
-            self._logger.error(f"AI events fatal error: {e}", exc_info=True)
         finally:
             self._logger.info(f"🛑 AI events task STOPPED (received {events_received} events)")
 
     def _handle_barge_in(self) -> None:
         """Drop queued AI audio (client queue, adapter downlink, transport)."""
-        ai_chunks = 0
-        clear_audio_queue = getattr(self._ai, "clear_audio_queue", None)
-        if callable(clear_audio_queue):
-            ai_chunks = clear_audio_queue()
-
+        ai_chunks = self._ai.clear_audio_queue()
         downlink_frames = self._media.clear_downlink()
 
         self._logger.info(
@@ -308,7 +300,7 @@ class CallSession:
                 await asyncio.sleep(self.HEALTH_CHECK_INTERVAL)
                 health_checks += 1
 
-                last_receive = getattr(self._ai, "last_receive_time", 0.0) or 0.0
+                last_receive = self._ai.last_receive_time or 0.0
                 if last_receive and time.monotonic() - last_receive < self.HEALTH_CHECK_INTERVAL:
                     continue
 

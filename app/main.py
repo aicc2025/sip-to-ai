@@ -4,6 +4,7 @@ import asyncio
 import logging
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import structlog
@@ -106,8 +107,149 @@ def _load_agent_config(config: Config, logger: structlog.BoundLogger) -> tuple[s
     return agent_config.instructions, agent_config.greeting
 
 
+def _create_openai_client(config: Config) -> AiDuplexClient:
+    """Build the OpenAI Realtime client from configuration."""
+    ai = config.ai
+    if not ai.openai_api_key:
+        raise ValueError("OpenAI API key not configured")
+
+    logger = structlog.get_logger(__name__)
+    instructions, greeting = _load_agent_config(config, logger)
+    logger.info(
+        "Using OpenAI Realtime client",
+        model=ai.openai_model,
+        endpoint=ai.openai_ws_endpoint,
+        audio_format=ai.openai_audio_format,
+        noise_reduction=ai.openai_noise_reduction,
+        voice=ai.openai_voice or None,
+        has_project=bool(ai.openai_project),
+        has_organization=bool(ai.openai_organization),
+        has_greeting=greeting is not None,
+        instructions_length=len(instructions),
+        greeting_preview=greeting[:50] if greeting else None,
+    )
+    client = OpenAIRealtimeClient(
+        api_key=ai.openai_api_key,
+        model=ai.openai_model,
+        voice=ai.openai_voice,
+        ws_endpoint=ai.openai_ws_endpoint,
+        project=ai.openai_project,
+        organization=ai.openai_organization,
+        instructions=instructions,
+        greeting=greeting,
+        audio_format=ai.openai_audio_format,
+        noise_reduction=ai.openai_noise_reduction,
+    )
+    logger.info("OpenAI client instance created")
+    return client
+
+
+def _create_deepgram_client(config: Config) -> AiDuplexClient:
+    """Build the Deepgram Voice Agent client from configuration."""
+    ai = config.ai
+    if not ai.deepgram_api_key:
+        raise ValueError("Deepgram API key not configured")
+    if not ai.agent_prompt_file:
+        raise ValueError("Agent prompt file is required. Set AGENT_PROMPT_FILE=agent_config.yaml")
+    if ai.speak_provider == "60db" and not ai.sixtydb_api_key:
+        raise ValueError("SPEAK_PROVIDER=60db requires SIXTYDB_API_KEY to be set")
+
+    logger = structlog.get_logger(__name__)
+    instructions, greeting = _load_agent_config(config, logger)
+    logger.info(
+        "Using Deepgram Voice Agent client",
+        prompt_file=ai.agent_prompt_file,
+        instructions_length=len(instructions),
+        has_greeting=greeting is not None,
+        greeting_preview=greeting[:50] if greeting else None,
+        instructions_preview=instructions[:100] if instructions else None,
+        speak_provider=ai.speak_provider,
+        sixtydb_voice_id=ai.sixtydb_voice_id if ai.speak_provider == "60db" else None,
+    )
+    return DeepgramAgentClient(
+        api_key=ai.deepgram_api_key,
+        sample_rate=AudioConstants.SAMPLE_RATE,
+        frame_ms=AudioConstants.FRAME_MS,
+        audio_format="mulaw",  # Deepgram uses mulaw (same as g711_ulaw)
+        listen_model=ai.deepgram_listen_model,
+        speak_model=ai.deepgram_speak_model,
+        llm_model=ai.deepgram_llm_model,
+        instructions=instructions,
+        greeting=greeting,
+        speak_provider=ai.speak_provider,
+        sixtydb_api_key=ai.sixtydb_api_key,
+        sixtydb_voice_id=ai.sixtydb_voice_id,
+        eot_threshold=ai.deepgram_eot_threshold,
+        eager_eot_threshold=ai.deepgram_eager_eot_threshold,
+        eot_timeout_ms=ai.deepgram_eot_timeout_ms,
+        speak_speed=ai.deepgram_speak_speed,
+        barge_in=ai.deepgram_barge_in,
+    )
+
+
+def _create_gemini_client(config: Config) -> AiDuplexClient:
+    """Build the Gemini Live client from configuration."""
+    ai = config.ai
+    if not ai.gemini_api_key:
+        raise ValueError("Gemini API key not configured")
+
+    logger = structlog.get_logger(__name__)
+    instructions, greeting = _load_agent_config(config, logger)
+    logger.info(
+        "Using Gemini Live client",
+        model=ai.gemini_model,
+        voice=ai.gemini_voice,
+        has_greeting=greeting is not None,
+        instructions_length=len(instructions),
+        greeting_preview=greeting[:50] if greeting else None,
+    )
+    return GeminiLiveClient(
+        api_key=ai.gemini_api_key,
+        model=ai.gemini_model,
+        voice=ai.gemini_voice,
+        instructions=instructions,
+        greeting=greeting,
+    )
+
+
+def _create_grok_client(config: Config) -> AiDuplexClient:
+    """Build the Grok Voice client from configuration."""
+    ai = config.ai
+    if not ai.grok_api_key:
+        raise ValueError("Grok API key not configured")
+
+    logger = structlog.get_logger(__name__)
+    instructions, greeting = _load_agent_config(config, logger)
+    logger.info(
+        "Using Grok Voice client",
+        model=ai.grok_model,
+        voice=ai.grok_voice,
+        has_greeting=greeting is not None,
+        instructions_length=len(instructions),
+        greeting_preview=greeting[:50] if greeting else None,
+    )
+    return GrokVoiceClient(
+        api_key=ai.grok_api_key,
+        model=ai.grok_model,
+        voice=ai.grok_voice,
+        instructions=instructions,
+        greeting=greeting,
+        ws_endpoint=ai.grok_ws_endpoint,
+    )
+
+
+AiClientBuilder = Callable[[Config], AiDuplexClient]
+
+_VENDOR_BUILDERS: dict[str, AiClientBuilder] = {
+    "openai": _create_openai_client,
+    "deepgram": _create_deepgram_client,
+    "gemini": _create_gemini_client,
+    "grok": _create_grok_client,
+}
+
+
 def create_ai_client(config: Config) -> AiDuplexClient:
-    """Create AI client based on configuration.
+    """Create the AI duplex client selected by ``config.ai.vendor``.
 
     Args:
         config: Application configuration
@@ -119,140 +261,10 @@ def create_ai_client(config: Config) -> AiDuplexClient:
         ValueError: If vendor is not supported
     """
     vendor = config.ai.vendor
-    logger = structlog.get_logger(__name__)
-
-    if vendor == "openai":
-        if not config.ai.openai_api_key:
-            raise ValueError("OpenAI API key not configured")
-
-        # Load agent configuration (optional for OpenAI)
-        instructions, greeting = _load_agent_config(config, logger)
-
-        logger.info(
-            "Using OpenAI Realtime client",
-            model=config.ai.openai_model,
-            endpoint=config.ai.openai_ws_endpoint,
-            audio_format=config.ai.openai_audio_format,
-            noise_reduction=config.ai.openai_noise_reduction,
-            voice=config.ai.openai_voice or None,
-            has_project=bool(config.ai.openai_project),
-            has_organization=bool(config.ai.openai_organization),
-            has_greeting=greeting is not None,
-            instructions_length=len(instructions),
-            greeting_preview=greeting[:50] if greeting else None,
-        )
-
-        client = OpenAIRealtimeClient(
-            api_key=config.ai.openai_api_key,
-            model=config.ai.openai_model,
-            voice=config.ai.openai_voice,
-            ws_endpoint=config.ai.openai_ws_endpoint,
-            project=config.ai.openai_project,
-            organization=config.ai.openai_organization,
-            instructions=instructions,
-            greeting=greeting,
-            audio_format=config.ai.openai_audio_format,
-            noise_reduction=config.ai.openai_noise_reduction,
-        )
-        logger.info("OpenAI client instance created")
-        return client
-
-    elif vendor == "deepgram":
-        if not config.ai.deepgram_api_key:
-            raise ValueError("Deepgram API key not configured")
-
-        # FAIL-FIRST: YAML prompt file is REQUIRED for Deepgram
-        if not config.ai.agent_prompt_file:
-            raise ValueError("Agent prompt file is required. Set AGENT_PROMPT_FILE=agent_config.yaml")
-
-        # Load agent configuration (required for Deepgram)
-        instructions, greeting = _load_agent_config(config, logger)
-
-        # Validate 60db voice configuration if selected as the speak provider.
-        if config.ai.speak_provider == "60db" and not config.ai.sixtydb_api_key:
-            raise ValueError("SPEAK_PROVIDER=60db requires SIXTYDB_API_KEY to be set")
-
-        logger.info(
-            "Using Deepgram Voice Agent client",
-            prompt_file=config.ai.agent_prompt_file,
-            instructions_length=len(instructions),
-            has_greeting=greeting is not None,
-            greeting_preview=greeting[:50] if greeting else None,
-            instructions_preview=instructions[:100] if instructions else None,
-            speak_provider=config.ai.speak_provider,
-            sixtydb_voice_id=config.ai.sixtydb_voice_id if config.ai.speak_provider == "60db" else None,
-        )
-
-        return DeepgramAgentClient(
-            api_key=config.ai.deepgram_api_key,
-            sample_rate=AudioConstants.SAMPLE_RATE,
-            frame_ms=AudioConstants.FRAME_MS,
-            audio_format="mulaw",  # Deepgram uses mulaw (same as g711_ulaw)
-            listen_model=config.ai.deepgram_listen_model,
-            speak_model=config.ai.deepgram_speak_model,
-            llm_model=config.ai.deepgram_llm_model,
-            instructions=instructions,
-            greeting=greeting,
-            speak_provider=config.ai.speak_provider,
-            sixtydb_api_key=config.ai.sixtydb_api_key,
-            sixtydb_voice_id=config.ai.sixtydb_voice_id,
-            eot_threshold=config.ai.deepgram_eot_threshold,
-            eager_eot_threshold=config.ai.deepgram_eager_eot_threshold,
-            eot_timeout_ms=config.ai.deepgram_eot_timeout_ms,
-            speak_speed=config.ai.deepgram_speak_speed,
-            barge_in=config.ai.deepgram_barge_in,
-        )
-
-    elif vendor == "gemini":
-        if not config.ai.gemini_api_key:
-            raise ValueError("Gemini API key not configured")
-
-        # Load agent configuration (optional for Gemini)
-        instructions, greeting = _load_agent_config(config, logger)
-
-        logger.info(
-            "Using Gemini Live client",
-            model=config.ai.gemini_model,
-            voice=config.ai.gemini_voice,
-            has_greeting=greeting is not None,
-            instructions_length=len(instructions),
-            greeting_preview=greeting[:50] if greeting else None,
-        )
-
-        return GeminiLiveClient(
-            api_key=config.ai.gemini_api_key,
-            model=config.ai.gemini_model,
-            voice=config.ai.gemini_voice,
-            instructions=instructions,
-            greeting=greeting,
-        )
-
-    elif vendor == "grok":
-        if not config.ai.grok_api_key:
-            raise ValueError("Grok API key not configured")
-
-        instructions, greeting = _load_agent_config(config, logger)
-
-        logger.info(
-            "Using Grok Voice client",
-            model=config.ai.grok_model,
-            voice=config.ai.grok_voice,
-            has_greeting=greeting is not None,
-            instructions_length=len(instructions),
-            greeting_preview=greeting[:50] if greeting else None,
-        )
-
-        return GrokVoiceClient(
-            api_key=config.ai.grok_api_key,
-            model=config.ai.grok_model,
-            voice=config.ai.grok_voice,
-            instructions=instructions,
-            greeting=greeting,
-            ws_endpoint=config.ai.grok_ws_endpoint,
-        )
-
-    else:
+    builder = _VENDOR_BUILDERS.get(vendor)
+    if builder is None:
         raise ValueError(f"Unsupported AI vendor: {vendor}")
+    return builder(config)
 
 
 async def run_real_mode(config: Config, stop_event: asyncio.Event | None = None) -> None:

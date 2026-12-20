@@ -51,36 +51,31 @@ class AgentConfig:
         try:
             with open(file_path, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
-
-            if not isinstance(data, dict):
-                raise ValueError("YAML file must contain a dictionary")
-
-            # Extract fields
-            instructions = data.get("instructions")
-            greeting = data.get("greeting")
-            metadata = data.get("metadata")
-
-            # Validate instructions (required field)
-            if not instructions:
-                raise ValueError("'instructions' field is required in YAML config")
-            if not isinstance(instructions, str):
-                raise ValueError("'instructions' field must be a string")
-
-            # Strip whitespace from multi-line strings
-            instructions = instructions.strip()
-            if greeting:
-                greeting = greeting.strip()
-
-            logger.info(
-                "Agent config loaded successfully",
-                instructions_length=len(instructions),
-                has_greeting=greeting is not None,
-                metadata=metadata,
-            )
-
-            return cls(instructions=instructions, greeting=greeting, metadata=metadata)
-
         except yaml.YAMLError as e:
             raise ValueError(f"Invalid YAML file: {e}") from e
-        except Exception as e:
-            raise ValueError(f"Failed to load agent config: {e}") from e
+        except OSError as e:
+            raise ValueError(f"Failed to read agent config: {e}") from e
+
+        if not isinstance(data, dict):
+            raise ValueError("YAML file must contain a dictionary")
+
+        instructions = data.get("instructions")
+        greeting = data.get("greeting")
+        metadata = data.get("metadata")
+
+        if not instructions:
+            raise ValueError("'instructions' field is required in YAML config")
+        if not isinstance(instructions, str):
+            raise ValueError("'instructions' field must be a string")
+
+        instructions = instructions.strip()
+        if greeting:
+            greeting = greeting.strip()
+
+        logger.info(
+            "Agent config loaded successfully",
+            instructions_length=len(instructions),
+            has_greeting=greeting is not None,
+            metadata=metadata,
+        )
+        return cls(instructions=instructions, greeting=greeting, metadata=metadata)
