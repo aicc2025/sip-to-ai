@@ -3,8 +3,6 @@
 import asyncio
 from collections.abc import AsyncIterator
 
-import structlog
-
 from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType
 
 
@@ -22,10 +20,6 @@ class MockDuplexClient(AiDuplexBase):
         super().__init__(sample_rate=sample_rate, frame_ms=frame_ms)
 
         self._echo_delay_ms = echo_delay_ms
-        self._audio_queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
-        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
-
-        self._logger = structlog.get_logger(__name__)
 
     async def connect(self) -> None:
         """Connect to mock AI service."""

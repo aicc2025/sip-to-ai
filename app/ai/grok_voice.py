@@ -18,18 +18,14 @@ import json
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator
 from typing import Any
 
-import structlog
-import websockets
-from websockets.asyncio.client import ClientConnection
-
-from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType, AudioChunkQueue, describe_error
+from app.ai.duplex_base import AiEvent, AiEventType, describe_error
+from app.ai.websocket_client import WebSocketDuplexClient
 from app.utils.codec import Codec
 
 
-class GrokVoiceClient(AiDuplexBase):
+class GrokVoiceClient(WebSocketDuplexClient):
     """xAI Grok Voice realtime API client."""
 
     def __init__(
@@ -53,10 +49,8 @@ class GrokVoiceClient(AiDuplexBase):
         """
         self._sip_sample_rate = 8000
         self._grok_sample_rate = 8000
-        self._frame_ms = 20
-        self._sample_rate = self._sip_sample_rate
 
-        super().__init__(self._sample_rate, self._frame_ms)
+        super().__init__(sample_rate=self._sip_sample_rate, frame_ms=20)
 
         self._api_key = api_key or os.getenv("XAI_API_KEY")
         if not self._api_key:
@@ -66,23 +60,13 @@ class GrokVoiceClient(AiDuplexBase):
         self._voice = voice
         self._instructions = instructions
         self._greeting = greeting
-        self._ws: ClientConnection | None = None
         self._ws_url = ws_endpoint
 
-        # Audio never blocks the WebSocket reader (see AudioChunkQueue)
-        self._audio_queue = AudioChunkQueue()
-        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
-
-        self._connected = False
-        self._stop_event = asyncio.Event()
         self._session_created_event = asyncio.Event()
         self._session_updated_event = asyncio.Event()
-        self._message_handler_task: asyncio.Task[None] | None = None
 
         self._audio_frames_sent = 0
         self._audio_chunks_received = 0
-
-        self._logger = structlog.get_logger(__name__)
 
     async def send_pcm16_8k(self, frame_20ms: bytes) -> None:
         """Send PCM16 @ 8kHz audio frame to Grok.
@@ -272,25 +256,17 @@ class GrokVoiceClient(AiDuplexBase):
             return
 
         try:
-            headers = {"Authorization": f"Bearer {self._api_key}"}
-
-            async with asyncio.timeout(10.0):
-                self._ws = await websockets.connect(
-                    f"{self._ws_url}?model={self._model}",
-                    additional_headers=headers,
-                    open_timeout=10.0,
-                    proxy=None,  # Direct connect; don't auto-use env SOCKS proxy
-                )
+            self._ws = await self._open_websocket(
+                f"{self._ws_url}?model={self._model}",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
 
             self._connected = True
             self._stop_event.clear()
             self._session_created_event.clear()
             self._session_updated_event.clear()
 
-            self._message_handler_task = asyncio.create_task(
-                self._message_handler(),
-                name="grok-message-handler",
-            )
+            self._start_reader(self._message_handler(), "grok-message-handler")
 
             self._logger.info("Waiting for session.created from Grok...")
             async with asyncio.timeout(5.0):
@@ -311,98 +287,3 @@ class GrokVoiceClient(AiDuplexBase):
         except Exception as e:
             self._connected = False
             raise ConnectionError(f"Failed to connect to {self._ws_url}: {describe_error(e)}") from e
-
-    async def close(self) -> None:
-        """Close the Grok WebSocket and cancel background tasks."""
-        if not self._connected:
-            return
-
-        self._connected = False
-        self._stop_event.set()
-        try:
-            self._audio_queue.put_nowait(b"")
-        except asyncio.QueueFull:
-            pass
-
-        if self._message_handler_task:
-            self._message_handler_task.cancel()
-            try:
-                await self._message_handler_task
-            except asyncio.CancelledError:
-                self._logger.debug("Message handler cancelled")
-
-        if self._ws:
-            await self._ws.close()
-
-        self._logger.info("Grok Voice disconnected")
-
-    async def _message_handler(self) -> None:
-        """Read frames from the WebSocket and dispatch via _process_message."""
-        if not self._ws:
-            return
-
-        while not self._stop_event.is_set():
-            try:
-                message = await self._ws.recv()
-                self._mark_received()
-                data = json.loads(message)
-                await self._process_message(data)
-            except websockets.exceptions.ConnectionClosed:
-                self._logger.warning("Grok WebSocket closed")
-                self._connected = False
-                self._stop_event.set()
-                self._emit_event(AiEvent(type=AiEventType.DISCONNECTED, timestamp=time.time()))
-                try:
-                    self._audio_queue.put_nowait(b"")
-                except asyncio.QueueFull:
-                    pass
-                break
-            except Exception as e:
-                self._logger.error("Grok message handler error", error=str(e))
-
-    async def receive_chunks(self) -> AsyncIterator[bytes]:
-        """Yield PCM16 @ 8kHz audio chunks decoded from Grok."""
-        while self._connected:
-            try:
-                chunk = await self._audio_queue.get()
-                if not self._connected and chunk == b"":
-                    break
-                yield chunk
-            except Exception as e:
-                self._logger.error("Grok audio stream error", error=str(e))
-                break
-
-    async def events(self) -> AsyncIterator[AiEvent]:
-        """Yield AI events (CONNECTED, ERROR, etc.)."""
-        while self._connected:
-            try:
-                event = await self._event_queue.get()
-                yield event
-            except Exception as e:
-                self._logger.error("Grok event stream error", error=str(e))
-                break
-
-    async def update_session(self, config: dict[str, Any]) -> None:
-        """Send a session.update with the given config payload."""
-        if not self._connected or not self._ws:
-            raise ConnectionError("Not connected")
-        message = {"type": "session.update", "session": config}
-        await self._ws.send(json.dumps(message))
-        self._logger.info("Grok session updated")
-
-    async def ping(self) -> bool:
-        """Health check via WebSocket ping."""
-        if not self._connected or not self._ws:
-            return False
-        try:
-            pong_waiter = await self._ws.ping()
-            await asyncio.wait_for(pong_waiter, timeout=5.0)
-            return True
-        except (TimeoutError, Exception):
-            return False
-
-    async def reconnect(self) -> None:
-        """Close and reconnect."""
-        await self.close()
-        await asyncio.sleep(1.0)
-        await self.connect()

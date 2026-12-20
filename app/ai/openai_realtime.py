@@ -50,14 +50,10 @@ import base64
 import json
 import os
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
-import structlog
-import websockets
-from websockets.asyncio.client import ClientConnection
-
-from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType, AudioChunkQueue, describe_error
+from app.ai.duplex_base import AiEvent, AiEventType, describe_error
+from app.ai.websocket_client import WebSocketDuplexClient
 from app.utils.codec import Codec, resample_pcm16
 
 # Supported values for the audio_format constructor argument (OPENAI_AUDIO_FORMAT)
@@ -69,7 +65,7 @@ NOISE_REDUCTION_MODES = ("near_field", "far_field", "none")
 INPUT_TRANSCRIPTION_MODEL = "gpt-live-transcribe"
 
 
-class OpenAIRealtimeClient(AiDuplexBase):
+class OpenAIRealtimeClient(WebSocketDuplexClient):
     """OpenAI Realtime API client."""
 
     PCM16_SAMPLE_RATE = 24000  # audio/pcm is always 24kHz in the Realtime GA API
@@ -122,10 +118,8 @@ class OpenAIRealtimeClient(AiDuplexBase):
             self._openai_sample_rate = 8000  # G.711 μ-law is 8kHz
             self._audio_format = "audio/pcmu"  # G.711 μ-law format
         self._noise_reduction = noise_reduction
-        self._frame_ms = 20
-        self._sample_rate = self._sip_sample_rate  # Base class expects this
 
-        super().__init__(self._sample_rate, self._frame_ms)
+        super().__init__(sample_rate=self._sip_sample_rate, frame_ms=20)
 
         self._api_key = api_key or os.getenv("OPENAI_API_KEY")
         if not self._api_key:
@@ -137,20 +131,12 @@ class OpenAIRealtimeClient(AiDuplexBase):
         self._organization = organization or os.getenv("OPENAI_ORGANIZATION") or os.getenv("OPENAI_ORG_ID")
         self._instructions = instructions
         self._greeting = greeting
-        self._ws: ClientConnection | None = None
         self._ws_url = ws_endpoint.rstrip("/")
 
-        # Audio never blocks the WebSocket reader (see AudioChunkQueue); events
-        # are bounded and drop the oldest entry when full
-        self._audio_queue = AudioChunkQueue()
-        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
-
         # Control
-        self._stop_event = asyncio.Event()
         self._session_created_event = asyncio.Event()
         self._session_updated_event = asyncio.Event()
         self._connect_error: str | None = None
-        self._message_handler_task: asyncio.Task[None] | None = None
 
         # Stats for debugging
         self._audio_frames_sent = 0
@@ -163,8 +149,6 @@ class OpenAIRealtimeClient(AiDuplexBase):
         # Greeting is first sent out-of-band; set while a fallback is still possible
         self._greeting_out_of_band_pending = False
 
-        self._logger = structlog.get_logger(__name__)
-
     async def connect(self) -> None:
         """Connect to OpenAI Realtime API."""
         if self._connected:
@@ -173,16 +157,10 @@ class OpenAIRealtimeClient(AiDuplexBase):
         try:
             # Connect WebSocket with auth headers and timeout
             # Note: Don't use "OpenAI-Beta: realtime=v1" - that connects to old API
-            headers = self._build_headers()
-
-            # Set connection timeout (10 seconds)
-            async with asyncio.timeout(10.0):
-                self._ws = await websockets.connect(
-                    f"{self._ws_url}?model={self._model}",
-                    additional_headers=headers,
-                    open_timeout=10.0,  # WebSocket-level timeout
-                    proxy=None,  # Direct connect; don't auto-use env SOCKS proxy
-                )
+            self._ws = await self._open_websocket(
+                f"{self._ws_url}?model={self._model}",
+                headers=self._build_headers(),
+            )
 
             self._connected = True
             self._downlink_pcm24k_pending = b""
@@ -192,7 +170,7 @@ class OpenAIRealtimeClient(AiDuplexBase):
             self._connect_error = None
 
             # Start message handler task first
-            self._message_handler_task = asyncio.create_task(self._message_handler(), name="openai-message-handler")
+            self._start_reader(self._message_handler(), "openai-message-handler")
 
             # Wait for session.created from OpenAI (or fail fast on error event)
             self._logger.info("Waiting for session.created from OpenAI...")
@@ -225,31 +203,6 @@ class OpenAIRealtimeClient(AiDuplexBase):
         except Exception as e:
             self._connected = False
             raise ConnectionError(f"Failed to connect to {self._ws_url}: {describe_error(e)}") from e
-
-    async def close(self) -> None:
-        """Close connection."""
-        if not self._connected:
-            return
-
-        self._connected = False
-        self._stop_event.set()
-        try:
-            self._audio_queue.put_nowait(b"")
-        except asyncio.QueueFull:
-            pass
-
-        if self._message_handler_task:
-            self._message_handler_task.cancel()
-            try:
-                await self._message_handler_task
-            except asyncio.CancelledError:
-                self._logger.debug("Message handler task cancelled")
-                # Expected during close(), no need to propagate
-
-        if self._ws:
-            await self._ws.close()
-
-        self._logger.info("OpenAI Realtime disconnected")
 
     async def send_pcm16_8k(self, frame_20ms: bytes) -> None:
         """Send PCM16 @ 8kHz audio frame to OpenAI.
@@ -299,72 +252,6 @@ class OpenAIRealtimeClient(AiDuplexBase):
         self._audio_frames_sent += 1
         if self._audio_frames_sent % 50 == 0:  # Log every 1 second (50 frames * 20ms)
             self._logger.info(f"📤 Sent {self._audio_frames_sent} audio frames to OpenAI")
-
-    async def receive_chunks(self) -> AsyncIterator[bytes]:
-        """Receive audio chunks from OpenAI.
-
-        Yields:
-            PCM16 audio chunks @ 8kHz (variable size, typically 320-4000 bytes)
-        """
-        while self._connected:
-            try:
-                chunk = await self._audio_queue.get()
-                if not self._connected and chunk == b"":
-                    break
-                yield chunk
-            except Exception as e:
-                self._logger.error("Audio stream error", error=str(e))
-                break
-
-    async def events(self) -> AsyncIterator[AiEvent]:
-        """Iterate over events from OpenAI.
-
-        Yields:
-            AI events
-        """
-        while self._connected:
-            try:
-                event = await self._event_queue.get()
-                yield event
-            except Exception as e:
-                self._logger.error("Event stream error", error=str(e))
-                break
-
-    async def update_session(self, config: dict[str, Any]) -> None:
-        """Update session configuration.
-
-        Args:
-            config: Session configuration
-        """
-        if not self._connected or not self._ws:
-            raise ConnectionError("Not connected")
-
-        message = {"type": "session.update", "session": config}
-
-        await self._ws.send(json.dumps(message))
-        self._logger.info("Session updated")
-
-    async def ping(self) -> bool:
-        """Check connection health.
-
-        Returns:
-            True if healthy
-        """
-        if not self._connected or not self._ws:
-            return False
-
-        try:
-            pong_waiter = await self._ws.ping()
-            await asyncio.wait_for(pong_waiter, timeout=5.0)
-            return True
-        except (TimeoutError, Exception):
-            return False
-
-    async def reconnect(self) -> None:
-        """Reconnect to service."""
-        await self.close()
-        await asyncio.sleep(1.0)
-        await self.connect()
 
     def _build_headers(self) -> dict[str, str]:
         """Build OpenAI request headers, including optional project/org scope."""
@@ -484,33 +371,6 @@ class OpenAIRealtimeClient(AiDuplexBase):
         if usable == 0:
             return b""
         return resample_pcm16(data[:usable], self._openai_sample_rate, self._sip_sample_rate)
-
-    async def _message_handler(self) -> None:
-        """Handle WebSocket messages."""
-        if not self._ws:
-            return
-
-        while not self._stop_event.is_set():
-            try:
-                message = await self._ws.recv()
-                self._mark_received()
-                data = json.loads(message)
-
-                await self._process_message(data)
-
-            except websockets.exceptions.ConnectionClosed:
-                self._logger.warning("WebSocket connection closed")
-                self._connected = False
-                self._stop_event.set()
-                event = AiEvent(type=AiEventType.DISCONNECTED, timestamp=time.time())
-                self._emit_event(event)
-                try:
-                    self._audio_queue.put_nowait(b"")
-                except asyncio.QueueFull:
-                    pass
-                break
-            except Exception as e:
-                self._logger.error("Message handler error", error=str(e))
 
     async def _process_message(self, data: dict[str, Any]) -> None:
         """Process WebSocket message.

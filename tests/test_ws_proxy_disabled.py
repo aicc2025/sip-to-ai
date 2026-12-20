@@ -61,7 +61,7 @@ def _make_client(module_path: str):
 @pytest.mark.asyncio
 async def test_connect_passes_proxy_none(module_path, monkeypatch) -> None:
     spy = _ConnectSpy()
-    monkeypatch.setattr(f"{module_path}.websockets.connect", spy)
+    monkeypatch.setattr("websockets.connect", spy)
 
     client = _make_client(module_path)
     with pytest.raises((ConnectionError, _StopConnect)):

@@ -359,7 +359,6 @@ class TestGrokLifecycle:
 
     @pytest.mark.asyncio
     async def test_connect_completes_after_session_created_and_updated(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from app.ai import grok_voice
         from app.ai.grok_voice import GrokVoiceClient
 
         scripted = [
@@ -371,7 +370,7 @@ class TestGrokLifecycle:
         async def fake_connect(*args: object, **kwargs: object) -> _RecvControlledFakeWS:
             return fake_ws
 
-        monkeypatch.setattr(grok_voice.websockets, "connect", fake_connect)
+        monkeypatch.setattr(websockets, "connect", fake_connect)
 
         client = GrokVoiceClient(api_key="k")
         await client.connect()
@@ -387,7 +386,6 @@ class TestGrokLifecycle:
 
     @pytest.mark.asyncio
     async def test_connect_sends_greeting_when_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from app.ai import grok_voice
         from app.ai.grok_voice import GrokVoiceClient
 
         scripted = [
@@ -399,7 +397,7 @@ class TestGrokLifecycle:
         async def fake_connect(*args: object, **kwargs: object) -> _RecvControlledFakeWS:
             return fake_ws
 
-        monkeypatch.setattr(grok_voice.websockets, "connect", fake_connect)
+        monkeypatch.setattr(websockets, "connect", fake_connect)
 
         client = GrokVoiceClient(api_key="k", greeting="welcome")
         await client.connect()

@@ -36,18 +36,17 @@ import base64
 import json
 import os
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
-import structlog
 import websockets
 from websockets.asyncio.client import ClientConnection
 
-from app.ai.duplex_base import AiDuplexBase, AiEvent, AiEventType, AudioChunkQueue, describe_error
+from app.ai.duplex_base import AiEvent, AiEventType, describe_error
+from app.ai.websocket_client import WebSocketDuplexClient
 from app.utils.codec import resample_pcm16
 
 
-class GeminiLiveClient(AiDuplexBase):
+class GeminiLiveClient(WebSocketDuplexClient):
     """Gemini Live API client for bidirectional audio streaming."""
 
     # Gemini Live API WebSocket endpoint
@@ -72,6 +71,8 @@ class GeminiLiveClient(AiDuplexBase):
     # Max wait for the close handshake before resuming on a planned swap
     # (goAway, reconnect()); Gemini acknowledged close frames after 1.4-3s
     PLANNED_CLOSE_TIMEOUT_SEC = 5.0
+    # Keep consuming across socket swaps: b"" from a previous socket is stale
+    _skip_stale_audio_markers = True
 
     def __init__(
         self,
@@ -115,9 +116,8 @@ class GeminiLiveClient(AiDuplexBase):
         self._resume_initial_backoff_sec = resume_initial_backoff_sec
         self._resume_max_backoff_sec = resume_max_backoff_sec
 
-        # Current socket. Replaced by the recovery task; every socket has its
-        # own reader task, and readers of replaced sockets stop processing.
-        self._ws: ClientConnection | None = None
+        # Current socket is replaced by the recovery task; every socket has
+        # its own reader task, and readers of replaced sockets stop processing.
         # True when the current socket is known to be closed (uplink frames are
         # dropped until a new socket is installed)
         self._ws_lost = False
@@ -130,11 +130,6 @@ class GeminiLiveClient(AiDuplexBase):
         self._frames_dropped = 0
         self._recoveries = 0
 
-        # Event queues
-        # Audio never blocks the WebSocket reader (see AudioChunkQueue)
-        self._audio_queue = AudioChunkQueue()
-        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
-
         # Stats
         self._audio_frames_sent = 0
         self._audio_chunks_received = 0
@@ -142,8 +137,6 @@ class GeminiLiveClient(AiDuplexBase):
         # Transcription buffers (accumulate before logging)
         self._user_transcript_buffer = ""
         self._ai_transcript_buffer = ""
-
-        self._logger = structlog.get_logger(__name__)
 
     @property
     def is_recovering(self) -> bool:
@@ -263,42 +256,6 @@ class GeminiLiveClient(AiDuplexBase):
         if self._audio_frames_sent % 50 == 0:  # Log every 1 second
             self._logger.info(f"Sent {self._audio_frames_sent} audio frames to Gemini")
 
-    async def receive_chunks(self) -> AsyncIterator[bytes]:
-        """Receive audio chunks from Gemini.
-
-        The stream continues across session swaps and recoveries; it only ends
-        on close() or when recovery failed.
-
-        Yields:
-            PCM16 audio chunks @ 8kHz (resampled from 24kHz)
-        """
-        while self._connected:
-            try:
-                chunk = await self._audio_queue.get()
-                if not self._connected and chunk == b"":
-                    break
-                if chunk == b"":
-                    # Stale end-of-stream marker from an earlier session
-                    continue
-                yield chunk
-            except Exception as e:
-                self._logger.error("Audio stream error", error=str(e))
-                break
-
-    async def events(self) -> AsyncIterator[AiEvent]:
-        """Iterate over events from Gemini.
-
-        Yields:
-            AI events (CONNECTED, DISCONNECTED, ERROR, etc.)
-        """
-        while self._connected:
-            try:
-                event = await self._event_queue.get()
-                yield event
-            except Exception as e:
-                self._logger.error("Event stream error", error=str(e))
-                break
-
     async def update_session(self, config: dict[str, Any]) -> None:
         """Update session configuration.
 
@@ -330,13 +287,7 @@ class GeminiLiveClient(AiDuplexBase):
             return False
         if self.is_recovering:
             return True
-
-        try:
-            pong_waiter = await self._ws.ping()
-            await asyncio.wait_for(pong_waiter, timeout=self.PING_TIMEOUT_SEC)
-            return True
-        except (TimeoutError, Exception):
-            return False
+        return await super().ping()
 
     async def reconnect(self) -> None:
         """Reconnect to the service, keeping the conversation when possible.
@@ -422,16 +373,10 @@ class GeminiLiveClient(AiDuplexBase):
             Exception: If connecting, setup or the setupComplete wait fails
         """
         url = f"{self._ws_url}?key={self._api_key}"
-        async with asyncio.timeout(self.OPEN_TIMEOUT_SEC):
-            ws = await websockets.connect(
-                url,
-                open_timeout=self.OPEN_TIMEOUT_SEC,
-                proxy=None,  # Direct connect; don't auto-use env SOCKS proxy
-                # No library keepalive: Gemini pongs can take 8-30s, which trips
-                # the default 20s ping_timeout (close 1011). Liveness is owned
-                # by the bridge health check (ping()).
-                ping_interval=None,
-            )
+        # No library keepalive: Gemini pongs can take 8-30s, which trips the
+        # default 20s ping_timeout (close 1011). Liveness is owned by the
+        # bridge health check (ping()).
+        ws = await self._open_websocket(url, ping_interval=None)
 
         try:
             await self._send_setup(ws, handle)

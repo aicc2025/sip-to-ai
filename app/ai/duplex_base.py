@@ -319,6 +319,11 @@ class AiDuplexBase:
         self._events_dropped = 0
         # Monotonic time of the last message received from the AI service
         self._last_receive_time = 0.0
+        # Downlink audio never blocks the read loop; events are bounded and
+        # drop the oldest entry when full
+        self._audio_queue = AudioChunkQueue()
+        self._event_queue: asyncio.Queue[AiEvent] = asyncio.Queue(maxsize=100)
+        self._logger = structlog.get_logger(self.__class__.__module__)
 
     @property
     def sample_rate(self) -> int:
@@ -338,7 +343,7 @@ class AiDuplexBase:
     @property
     def last_receive_time(self) -> float:
         """time.monotonic() of the last message received from the AI service (0 if none)."""
-        return getattr(self, "_last_receive_time", 0.0)
+        return self._last_receive_time
 
     def _mark_received(self) -> None:
         """Record that a message was received (used by the health check)."""
@@ -350,27 +355,14 @@ class AiDuplexBase:
         Args:
             chunk: PCM16 @ 8kHz chunk
         """
-        queue = getattr(self, "_audio_queue", None)
-        if queue is None:
-            return
-        if isinstance(queue, AudioChunkQueue):
-            dropped = queue.put_nowait(chunk)
-            if dropped:
-                structlog.get_logger(__name__).warning(
-                    "AI audio backlog over limit, dropped oldest audio",
-                    dropped_chunks=dropped,
-                    dropped_total=queue.dropped_chunks,
-                    buffered_seconds=round(queue.buffered_seconds, 1),
-                )
-            return
-        try:
-            queue.put_nowait(chunk)
-        except asyncio.QueueFull:
-            try:
-                queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-            queue.put_nowait(chunk)
+        dropped = self._audio_queue.put_nowait(chunk)
+        if dropped:
+            self._logger.warning(
+                "AI audio backlog over limit, dropped oldest audio",
+                dropped_chunks=dropped,
+                dropped_total=self._audio_queue.dropped_chunks,
+                buffered_seconds=round(self._audio_queue.buffered_seconds, 1),
+            )
 
     def _emit_event(self, event: AiEvent) -> None:
         """Queue an event without blocking the WebSocket read loop.
@@ -381,29 +373,25 @@ class AiDuplexBase:
         Args:
             event: Event to queue
         """
-        queue: asyncio.Queue[AiEvent] | None = getattr(self, "_event_queue", None)
-        if queue is None:
-            return
-
         try:
-            queue.put_nowait(event)
+            self._event_queue.put_nowait(event)
             return
         except asyncio.QueueFull:
             pass
 
         try:
-            queue.get_nowait()
+            self._event_queue.get_nowait()
         except asyncio.QueueEmpty:
             pass
-        self._events_dropped = getattr(self, "_events_dropped", 0) + 1
+        self._events_dropped += 1
         if self._events_dropped == 1 or self._events_dropped % 100 == 0:
-            structlog.get_logger(__name__).warning(
+            self._logger.warning(
                 "AI event queue full, dropped oldest event",
                 dropped_total=self._events_dropped,
                 queued_type=event.type.name,
             )
         try:
-            queue.put_nowait(event)
+            self._event_queue.put_nowait(event)
         except asyncio.QueueFull:
             pass
 
@@ -416,17 +404,6 @@ class AiDuplexBase:
         Returns:
             Number of chunks dropped
         """
-        queue = getattr(self, "_audio_queue", None)
-        if queue is None or not self._connected:
+        if not self._connected:
             return 0
-        if isinstance(queue, AudioChunkQueue):
-            return queue.clear()
-
-        dropped = 0
-        while True:
-            try:
-                queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-            dropped += 1
-        return dropped
+        return self._audio_queue.clear()
