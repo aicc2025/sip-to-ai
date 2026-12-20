@@ -62,6 +62,89 @@ class SDPSession:
     media: list[SDPMedia] = field(default_factory=list)
 
 
+def _parse_origin(session: SDPSession, value: str) -> None:
+    """Apply an o= line to the session."""
+    parts = value.split()
+    if len(parts) < 6:
+        return
+    session.origin_username = parts[0]
+    session.session_id = int(parts[1])
+    session.session_version = int(parts[2])
+    session.network_type = parts[3]
+    session.address_type = parts[4]
+    session.address = parts[5]
+
+
+def _parse_time(session: SDPSession, value: str) -> None:
+    """Apply a t= line to the session."""
+    parts = value.split()
+    if len(parts) < 2:
+        return
+    session.time_start = int(parts[0])
+    session.time_stop = int(parts[1])
+
+
+def _parse_media(value: str) -> SDPMedia | None:
+    """Build an SDPMedia from an m= line, or return None if incomplete."""
+    parts = value.split()
+    if len(parts) < 3:
+        return None
+    return SDPMedia(
+        media_type=parts[0],
+        port=int(parts[1]),
+        proto=parts[2],
+        formats=[int(x) for x in parts[3:] if x.isdigit()],
+    )
+
+
+def _parse_attribute(media: SDPMedia, value: str) -> None:
+    """Apply a media-level a= attribute (currently rtpmap)."""
+    if not value.startswith("rtpmap:"):
+        return
+    rtpmap_value = value[7:]  # Remove "rtpmap:"
+    if " " not in rtpmap_value:
+        return
+    pt_str, codec_info = rtpmap_value.split(" ", 1)
+    media.rtpmap[int(pt_str)] = codec_info
+
+
+def _apply_sdp_field(
+    session: SDPSession,
+    current_media: SDPMedia | None,
+    field_type: str,
+    field_value: str,
+) -> SDPMedia | None:
+    """Apply one parsed SDP line and return the active media section."""
+    if field_type == "v":
+        session.version = int(field_value)
+    elif field_type == "o":
+        _parse_origin(session, field_value)
+    elif field_type == "s":
+        session.session_name = field_value
+    elif field_type == "c":
+        if current_media:
+            current_media.connection = field_value
+        else:
+            session.connection = field_value
+    elif field_type == "t":
+        _parse_time(session, field_value)
+    elif field_type == "m":
+        media = _parse_media(field_value)
+        if media is not None:
+            session.media.append(media)
+            return media
+    elif field_type == "a":
+        if field_value in MEDIA_DIRECTIONS:
+            # Direction attribute (media-level overrides session-level)
+            if current_media:
+                current_media.direction = field_value
+            else:
+                session.direction = field_value
+        elif current_media:
+            _parse_attribute(current_media, field_value)
+    return current_media
+
+
 def parse_sdp(sdp_body: str) -> SDPSession:
     """Parse SDP from string (inspired by pyVoIP).
 
@@ -92,74 +175,10 @@ def parse_sdp(sdp_body: str) -> SDPSession:
 
         field_type = line[0]
         field_value = line[2:].strip()
-
         try:
-            if field_type == "v":
-                # Version
-                session.version = int(field_value)
-
-            elif field_type == "o":
-                # Origin: o=<username> <sess-id> <sess-version> <nettype> <addrtype> <addr>
-                parts = field_value.split()
-                if len(parts) >= 6:
-                    session.origin_username = parts[0]
-                    session.session_id = int(parts[1])
-                    session.session_version = int(parts[2])
-                    session.network_type = parts[3]
-                    session.address_type = parts[4]
-                    session.address = parts[5]
-
-            elif field_type == "s":
-                # Session name
-                session.session_name = field_value
-
-            elif field_type == "c":
-                # Connection: c=IN IP4 192.168.1.100
-                if current_media:
-                    current_media.connection = field_value
-                else:
-                    session.connection = field_value
-
-            elif field_type == "t":
-                # Time: t=0 0
-                parts = field_value.split()
-                if len(parts) >= 2:
-                    session.time_start = int(parts[0])
-                    session.time_stop = int(parts[1])
-
-            elif field_type == "m":
-                # Media: m=audio 10000 RTP/AVP 0 8 101
-                parts = field_value.split()
-                if len(parts) >= 3:
-                    media = SDPMedia(
-                        media_type=parts[0],
-                        port=int(parts[1]),
-                        proto=parts[2],
-                        formats=[int(x) for x in parts[3:] if x.isdigit()],
-                    )
-                    session.media.append(media)
-                    current_media = media
-
-            elif field_type == "a" and field_value in MEDIA_DIRECTIONS:
-                # Direction attribute (media-level overrides session-level)
-                if current_media:
-                    current_media.direction = field_value
-                else:
-                    session.direction = field_value
-
-            elif field_type == "a" and current_media:
-                # Attribute
-                if field_value.startswith("rtpmap:"):
-                    # a=rtpmap:0 PCMU/8000
-                    rtpmap_value = field_value[7:]  # Remove "rtpmap:"
-                    if " " in rtpmap_value:
-                        pt_str, codec_info = rtpmap_value.split(" ", 1)
-                        pt = int(pt_str)
-                        current_media.rtpmap[pt] = codec_info
-
+            current_media = _apply_sdp_field(session, current_media, field_type, field_value)
         except (ValueError, IndexError) as e:
             logger.warning("SDP parse error", line=line, error=str(e))
-            continue
 
     return session
 
