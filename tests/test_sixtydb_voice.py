@@ -8,12 +8,10 @@ Covers:
 
 import base64
 import json
-import os
-from importlib import reload
-from unittest.mock import patch
 
 import pytest
 
+from app.config import load_config
 from app.utils.codec import Codec
 
 
@@ -21,42 +19,29 @@ class TestSpeakProviderConfig:
     """SPEAK_PROVIDER / SIXTYDB_* config fields."""
 
     def test_defaults_to_deepgram(self) -> None:
-        with patch.dict(os.environ, {"AI_VENDOR": "deepgram"}, clear=False):
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.speak_provider == "deepgram"
+        assert load_config({"AI_VENDOR": "deepgram"}).ai.speak_provider == "deepgram"
 
     def test_sixtydb_env_overrides(self) -> None:
-        env = {
-            "AI_VENDOR": "deepgram",
-            "SPEAK_PROVIDER": "60db",
-            "SIXTYDB_API_KEY": "sk_live_test",
-            "SIXTYDB_VOICE_ID": "voice-123",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.speak_provider == "60db"
-            assert cfg_module.config.ai.sixtydb_api_key == "sk_live_test"
-            assert cfg_module.config.ai.sixtydb_voice_id == "voice-123"
+        cfg = load_config(
+            {
+                "AI_VENDOR": "deepgram",
+                "SPEAK_PROVIDER": "60db",
+                "SIXTYDB_API_KEY": "sk_live_test",
+                "SIXTYDB_VOICE_ID": "voice-123",
+            }
+        )
+        assert cfg.ai.speak_provider == "60db"
+        assert cfg.ai.sixtydb_api_key == "sk_live_test"
+        assert cfg.ai.sixtydb_voice_id == "voice-123"
 
     def test_invalid_speak_provider_raises(self) -> None:
         """An unknown SPEAK_PROVIDER must fail fast, not silently use Deepgram."""
-        with patch.dict(os.environ, {"SPEAK_PROVIDER": "elevenlabs"}, clear=False):
-            from app import config as cfg_module
-
-            with pytest.raises(ValueError, match="SPEAK_PROVIDER"):
-                reload(cfg_module)
+        with pytest.raises(ValueError, match="SPEAK_PROVIDER"):
+            load_config({"SPEAK_PROVIDER": "elevenlabs"})
 
     def test_speak_provider_is_case_insensitive(self) -> None:
         """Valid values are accepted regardless of case (e.g. '60DB')."""
-        with patch.dict(os.environ, {"SPEAK_PROVIDER": "60DB"}, clear=False):
-            from app import config as cfg_module
-
-            reload(cfg_module)
-            assert cfg_module.config.ai.speak_provider == "60db"
+        assert load_config({"SPEAK_PROVIDER": "60DB"}).ai.speak_provider == "60db"
 
 
 class TestSixtyDBTTSClient:

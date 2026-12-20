@@ -14,14 +14,18 @@ from app.ai.gemini_live import GeminiLiveClient
 from app.ai.grok_voice import GrokVoiceClient
 from app.ai.openai_realtime import OpenAIRealtimeClient
 from app.bridge import AudioAdapter, CallSession
-from app.config import config
+from app.config import Config, load_config
 from app.sip_async import AsyncCall, AsyncSIPServer
 from app.utils.agent_config import AgentConfig
 from app.utils.constants import AudioConstants
 
 
-def setup_logging() -> None:
-    """Configure structured logging with file output."""
+def setup_logging(config: Config) -> None:
+    """Configure structured logging with file output.
+
+    Args:
+        config: Application configuration.
+    """
     from datetime import datetime
     from pathlib import Path
 
@@ -71,10 +75,11 @@ def setup_logging() -> None:
     logger.info(f"Logging to file: {log_file}")
 
 
-def _load_agent_config(logger: structlog.BoundLogger) -> tuple[str, str | None]:
+def _load_agent_config(config: Config, logger: structlog.BoundLogger) -> tuple[str, str | None]:
     """Load agent configuration from YAML file.
 
     Args:
+        config: Application configuration
         logger: Logger instance
 
     Returns:
@@ -101,8 +106,11 @@ def _load_agent_config(logger: structlog.BoundLogger) -> tuple[str, str | None]:
     return agent_config.instructions, agent_config.greeting
 
 
-def create_ai_client() -> AiDuplexClient:
+def create_ai_client(config: Config) -> AiDuplexClient:
     """Create AI client based on configuration.
+
+    Args:
+        config: Application configuration
 
     Returns:
         AI duplex client instance
@@ -118,7 +126,7 @@ def create_ai_client() -> AiDuplexClient:
             raise ValueError("OpenAI API key not configured")
 
         # Load agent configuration (optional for OpenAI)
-        instructions, greeting = _load_agent_config(logger)
+        instructions, greeting = _load_agent_config(config, logger)
 
         logger.info(
             "Using OpenAI Realtime client",
@@ -158,7 +166,7 @@ def create_ai_client() -> AiDuplexClient:
             raise ValueError("Agent prompt file is required. Set AGENT_PROMPT_FILE=agent_config.yaml")
 
         # Load agent configuration (required for Deepgram)
-        instructions, greeting = _load_agent_config(logger)
+        instructions, greeting = _load_agent_config(config, logger)
 
         # Validate 60db voice configuration if selected as the speak provider.
         if config.ai.speak_provider == "60db" and not config.ai.sixtydb_api_key:
@@ -200,7 +208,7 @@ def create_ai_client() -> AiDuplexClient:
             raise ValueError("Gemini API key not configured")
 
         # Load agent configuration (optional for Gemini)
-        instructions, greeting = _load_agent_config(logger)
+        instructions, greeting = _load_agent_config(config, logger)
 
         logger.info(
             "Using Gemini Live client",
@@ -223,7 +231,7 @@ def create_ai_client() -> AiDuplexClient:
         if not config.ai.grok_api_key:
             raise ValueError("Grok API key not configured")
 
-        instructions, greeting = _load_agent_config(logger)
+        instructions, greeting = _load_agent_config(config, logger)
 
         logger.info(
             "Using Grok Voice client",
@@ -247,12 +255,13 @@ def create_ai_client() -> AiDuplexClient:
         raise ValueError(f"Unsupported AI vendor: {vendor}")
 
 
-async def run_real_mode(stop_event: asyncio.Event | None = None) -> None:
+async def run_real_mode(config: Config, stop_event: asyncio.Event | None = None) -> None:
     """Run in real mode with actual SIP and AI services.
 
     Each incoming call will create its own AI client and bridge.
 
     Args:
+        config: Application configuration
         stop_event: Set to shut down gracefully (active calls are hung up
             before the SIP transport is closed)
     """
@@ -274,7 +283,7 @@ async def run_real_mode(stop_event: asyncio.Event | None = None) -> None:
             )
 
             # Create AI client for this call
-            ai_client = create_ai_client()
+            ai_client = create_ai_client(config)
 
             # Create CallSession
             call_session = CallSession(audio_adapter=audio_adapter, ai_client=ai_client)
@@ -323,7 +332,7 @@ async def run_real_mode(stop_event: asyncio.Event | None = None) -> None:
             pass
 
 
-async def main() -> None:
+async def main(config: Config) -> None:
     """Main application entry point - starts SIP endpoint with AI bridge."""
     logger = structlog.get_logger(__name__)
 
@@ -350,7 +359,7 @@ async def main() -> None:
 
     try:
         # Always run with SIP and AI services
-        await run_real_mode(stop_event)
+        await run_real_mode(config, stop_event)
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(sig)
@@ -360,21 +369,23 @@ def cli() -> None:
     """CLI entry point."""
     import argparse
 
-    # Setup logging BEFORE anything else
-    setup_logging()
+    from dotenv import load_dotenv
 
     parser = argparse.ArgumentParser(
         description="SIP-to-AI Bridge: Bidirectional audio bridge between SIP and AI services"
     )
     parser.add_argument("--version", action="version", version="%(prog)s 0.4.0")
-
     parser.parse_args()
+
+    load_dotenv()
+    config = load_config()
+    setup_logging(config)
 
     logger = structlog.get_logger(__name__)
     logger.info("Starting SIP-to-AI Bridge")
 
     try:
-        asyncio.run(main())
+        asyncio.run(main(config))
         logger.info("Shutdown complete")
     except (KeyboardInterrupt, asyncio.CancelledError):
         logger.info("Shutdown complete")
