@@ -123,6 +123,7 @@ class SixtyDBTTSClient:
             await asyncio.wait_for(self._context_ready.wait(), timeout=10.0)
         except TimeoutError:
             self._logger.error("Timeout waiting for 60db context_created")
+            await self.close()
             raise
 
         self._logger.info("60db TTS ready", context_id=self._context_id)
@@ -177,7 +178,8 @@ class SixtyDBTTSClient:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            self._logger.error("60db TTS receive error", error=str(e))
+            self._connected = False
+            self._logger.error("60db TTS receive error", error=str(e), exc_info=True)
 
     async def _handle_message(self, message: str) -> None:
         """Parse one JSON message and route it to the appropriate handler."""
@@ -219,7 +221,7 @@ class SixtyDBTTSClient:
         try:
             try:
                 await self._ws.send(json.dumps({"close_context": {"context_id": self._context_id}}))
-            except Exception:
+            except (ConnectionError, OSError, websockets.exceptions.WebSocketException):
                 pass
 
             if self._receive_task and not self._receive_task.done():

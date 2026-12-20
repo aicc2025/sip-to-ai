@@ -22,6 +22,7 @@ import websockets
 
 from app.ai.duplex_base import AiEvent, AiEventType, describe_error
 from app.ai.websocket_client import WebSocketDuplexClient
+from app.utils.codec import Codec
 
 if TYPE_CHECKING:
     from app.ai.sixtydb_tts import SixtyDBTTSClient
@@ -412,66 +413,68 @@ class DeepgramAgentClient(WebSocketDuplexClient):
                 self._logger.error("Timeout waiting for SettingsApplied")
                 return
 
+        if not self._should_forward_caller_audio():
+            return
+
+        mulaw_chunk = Codec.pcm16_to_ulaw(frame_20ms)
         try:
-            # Inbound gate: hold caller audio until the agent has spoken once so
-            # we don't trip Deepgram's VAD mid-greeting. But never hold forever:
-            # if no agent audio has arrived within the fallback window (e.g. the
-            # greeting TTS failed), open the gate so the caller can still be heard
-            # instead of deadlocking (issue #6).
-            if not self._received_first_audio:
-                waited = time.monotonic() - self._connect_time
-                if waited < self.FIRST_AUDIO_GATE_FALLBACK_SEC:
-                    self._drop_caller_frame("awaiting_first_audio")
-                    return
-                self._received_first_audio = True
-                # The greeting never played; don't guard against it forever.
-                self._greeting_pending = False
-                self._logger.warning(
-                    "No AI audio received - opening caller audio gate to avoid deadlock",
-                    waited_sec=round(waited, 1),
-                )
-
-            # Greeting guard (see __init__): applies even with Flux full-duplex.
-            if self._greeting_pending or time.time() < self._greeting_guard_until:
-                self._drop_caller_frame("greeting")
-                return
-
-            # Half-duplex guard: skip caller audio while the agent is speaking
-            # (and 2 s after) so line echo can't trip legacy VAD. Flux models
-            # detect turns server-side and emit UserStartedSpeaking, so caller
-            # audio is always forwarded and the caller can interrupt (barge-in).
-            # 60db voice stays half-duplex: Deepgram's own audio is ignored there,
-            # so its server-side interruption can't stop the 60db playback.
-            if self._half_duplex:
-                time_since_last_audio = time.time() - self._last_agent_audio_time
-                if self._agent_speaking or time_since_last_audio < 2.0:
-                    self._drop_caller_frame("agent_speaking")
-                    return
-
-            # Convert PCM16 → mulaw
-            from app.utils.codec import Codec
-
-            mulaw_chunk = Codec.pcm16_to_ulaw(frame_20ms)
-
-            # Send raw binary audio (μ-law bytes) directly to Deepgram
             await self._ws.send(mulaw_chunk)
-
-            self._caller_frames_forwarded += 1
-            if self._caller_frames_forwarded == 1:
-                self._logger.info(
-                    "First caller audio frame forwarded to Deepgram",
-                    bytes=len(mulaw_chunk),
-                )
-            elif self._caller_frames_forwarded % self._DIAG_LOG_EVERY == 0:
-                self._logger.info(
-                    "Caller audio forwarded to Deepgram",
-                    frames=self._caller_frames_forwarded,
-                    dropped=self._caller_frames_dropped,
-                )
-
-        except Exception as e:
+        except (ConnectionError, OSError, websockets.exceptions.WebSocketException) as e:
             self._logger.error("Failed to send audio", error=str(e))
             self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": f"Send audio failed: {e}"}))
+            raise ConnectionError(f"Send audio failed: {e}") from e
+
+        self._caller_frames_forwarded += 1
+        if self._caller_frames_forwarded == 1:
+            self._logger.info(
+                "First caller audio frame forwarded to Deepgram",
+                bytes=len(mulaw_chunk),
+            )
+        elif self._caller_frames_forwarded % self._DIAG_LOG_EVERY == 0:
+            self._logger.info(
+                "Caller audio forwarded to Deepgram",
+                frames=self._caller_frames_forwarded,
+                dropped=self._caller_frames_dropped,
+            )
+
+    def _should_forward_caller_audio(self) -> bool:
+        """Apply the first-audio gate, greeting guard and half-duplex guard."""
+        # Inbound gate: hold caller audio until the agent has spoken once so
+        # we don't trip Deepgram's VAD mid-greeting. But never hold forever:
+        # if no agent audio has arrived within the fallback window (e.g. the
+        # greeting TTS failed), open the gate so the caller can still be heard
+        # instead of deadlocking (issue #6).
+        if not self._received_first_audio:
+            waited = time.monotonic() - self._connect_time
+            if waited < self.FIRST_AUDIO_GATE_FALLBACK_SEC:
+                self._drop_caller_frame("awaiting_first_audio")
+                return False
+            self._received_first_audio = True
+            # The greeting never played; don't guard against it forever.
+            self._greeting_pending = False
+            self._logger.warning(
+                "No AI audio received - opening caller audio gate to avoid deadlock",
+                waited_sec=round(waited, 1),
+            )
+
+        # Greeting guard (see __init__): applies even with Flux full-duplex.
+        if self._greeting_pending or time.time() < self._greeting_guard_until:
+            self._drop_caller_frame("greeting")
+            return False
+
+        # Half-duplex guard: skip caller audio while the agent is speaking
+        # (and 2 s after) so line echo can't trip legacy VAD. Flux models
+        # detect turns server-side and emit UserStartedSpeaking, so caller
+        # audio is always forwarded and the caller can interrupt (barge-in).
+        # 60db voice stays half-duplex: Deepgram's own audio is ignored there,
+        # so its server-side interruption can't stop the 60db playback.
+        if self._half_duplex:
+            time_since_last_audio = time.time() - self._last_agent_audio_time
+            if self._agent_speaking or time_since_last_audio < 2.0:
+                self._drop_caller_frame("agent_speaking")
+                return False
+
+        return True
 
     def _drop_caller_frame(self, reason: str) -> None:
         """Count a dropped caller frame and log it (throttled) for diagnosis.
@@ -534,8 +537,11 @@ class DeepgramAgentClient(WebSocketDuplexClient):
             self._emit_event(event)
             self._audio_queue.put_nowait(b"")
         except Exception as e:
-            self._logger.error("Error receiving messages", error=str(e))
+            self._logger.error("Error receiving messages", error=str(e), exc_info=True)
+            self._connected = False
             self._emit_event(AiEvent(type=AiEventType.ERROR, data={"error": str(e)}))
+            self._emit_event(AiEvent(type=AiEventType.DISCONNECTED, data={"status": "disconnected"}))
+            self._audio_queue.put_nowait(b"")
 
     async def _handle_binary_audio(self, audio_data: bytes) -> None:
         """Handle binary (mu-law) audio message produced by Deepgram's own TTS.
@@ -562,8 +568,6 @@ class DeepgramAgentClient(WebSocketDuplexClient):
         Args:
             audio_data: Binary μ-law audio data (8kHz)
         """
-        from app.utils.codec import Codec
-
         # Mark that we've received first audio - now safe to send user audio.
         if not self._received_first_audio:
             self._received_first_audio = True
