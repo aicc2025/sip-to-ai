@@ -78,10 +78,11 @@ class RTPAudioBridge:
             logger.debug("AudioBridge tasks cancelled (normal shutdown)")
 
         except* Exception as eg:
-            # Unexpected exceptions
+            # Unexpected exceptions: log and propagate so the call is torn down
             logger.error("AudioBridge TaskGroup exceptions", count=len(eg.exceptions))
             for exc in eg.exceptions:
                 logger.error(f"Exception: {type(exc).__name__}: {exc}", exc_info=exc)
+            raise
         finally:
             self._running = False
             self._tasks.clear()

@@ -197,6 +197,19 @@ class RTPProtocol(asyncio.DatagramProtocol):
         self.session.transport = transport  # type: ignore
         logger.debug("RTP protocol connection made")
 
+    def _record_invalid_packet(self, error: Exception, addr: tuple[str, int], size: int) -> None:
+        """Count a malformed RTP datagram and log it periodically."""
+        self._invalid_packets += 1
+        self.session.invalid_packets = self._invalid_packets
+        if self._invalid_packets == 1 or self._invalid_packets % 100 == 0:
+            logger.debug(
+                "Ignoring invalid RTP datagram",
+                error=str(error),
+                source=addr,
+                size=size,
+                invalid_total=self._invalid_packets,
+            )
+
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         """Called when RTP packet is received (event-driven, no explicit timing needed).
 
@@ -205,78 +218,68 @@ class RTPProtocol(asyncio.DatagramProtocol):
             addr: Source address
         """
         try:
-            # Parse RTP packet
             rtp = RTPPacket(data)
-
-            # Only the negotiated audio codec is decoded; other payload types
-            # (telephone-event, comfort noise, stray packets) are ignored
-            expected_pt = self.session.config.payload_type
-            if rtp.version != 2 or rtp.payload_type != expected_pt:
-                self._ignored_packets += 1
-                if self._ignored_packets == 1 or self._ignored_packets % 500 == 0:
-                    logger.debug(
-                        "Ignoring RTP packet with unexpected version/payload type",
-                        version=rtp.version,
-                        payload_type=rtp.payload_type,
-                        expected_payload_type=expected_pt,
-                        ignored_total=self._ignored_packets,
-                        source=addr,
-                    )
-                return
-
-            # Symmetric RTP: send to where the caller's RTP actually comes from.
-            # Packets from any other source are dropped (never reach the AI).
-            if not self.session.observe_source(addr, rtp.ssrc):
-                self._rejected_source_packets += 1
-                self.session.rejected_source_packets = self._rejected_source_packets
-                if self._rejected_source_packets == 1 or self._rejected_source_packets % 500 == 0:
-                    logger.debug(
-                        "Dropping RTP packet from non-latched source",
-                        source=addr,
-                        ssrc=rtp.ssrc,
-                        latched_remote_addr=self.session.remote_addr,
-                        dropped_total=self._rejected_source_packets,
-                    )
-                return
-
-            # Decode G.711 to PCM16
-            pcm = self.session.codec.decode(rtp.payload, rtp.payload_type)
-
-            # Make the inbound caller-audio path visible on first packet (issue #6:
-            # "caller audio is not logged"). Confirms RTP is actually arriving.
-            if not self._logged_first_packet:
-                self._logged_first_packet = True
-                logger.info(
-                    "First inbound RTP packet received from caller",
-                    payload_type=rtp.payload_type,
-                    payload_bytes=len(rtp.payload),
-                    decoded_pcm16_bytes=len(pcm),
-                    source=addr,
-                )
-
-            # Put into receive queue (non-blocking)
-            try:
-                self.session.rx_queue.put_nowait(pcm)
-            except asyncio.QueueFull:
-                # Queue full - drop oldest frame to prevent latency buildup
-                try:
-                    self.session.rx_queue.get_nowait()
-                    self.session.rx_queue.put_nowait(pcm)
-                except asyncio.QueueEmpty:
-                    pass
-
-        except Exception as e:
+        except (ValueError, IndexError) as e:
             # Garbage/truncated datagrams: count them, log only periodically
-            self._invalid_packets += 1
-            self.session.invalid_packets = self._invalid_packets
-            if self._invalid_packets == 1 or self._invalid_packets % 100 == 0:
+            self._record_invalid_packet(e, addr, len(data))
+            return
+
+        # Only the negotiated audio codec is decoded; other payload types
+        # (telephone-event, comfort noise, stray packets) are ignored
+        expected_pt = self.session.config.payload_type
+        if rtp.version != 2 or rtp.payload_type != expected_pt:
+            self._ignored_packets += 1
+            if self._ignored_packets == 1 or self._ignored_packets % 500 == 0:
                 logger.debug(
-                    "Ignoring invalid RTP datagram",
-                    error=str(e),
+                    "Ignoring RTP packet with unexpected version/payload type",
+                    version=rtp.version,
+                    payload_type=rtp.payload_type,
+                    expected_payload_type=expected_pt,
+                    ignored_total=self._ignored_packets,
                     source=addr,
-                    size=len(data),
-                    invalid_total=self._invalid_packets,
                 )
+            return
+
+        # Symmetric RTP: send to where the caller's RTP actually comes from.
+        # Packets from any other source are dropped (never reach the AI).
+        if not self.session.observe_source(addr, rtp.ssrc):
+            self._rejected_source_packets += 1
+            self.session.rejected_source_packets = self._rejected_source_packets
+            if self._rejected_source_packets == 1 or self._rejected_source_packets % 500 == 0:
+                logger.debug(
+                    "Dropping RTP packet from non-latched source",
+                    source=addr,
+                    ssrc=rtp.ssrc,
+                    latched_remote_addr=self.session.remote_addr,
+                    dropped_total=self._rejected_source_packets,
+                )
+            return
+
+        # Decode G.711 to PCM16
+        pcm = self.session.codec.decode(rtp.payload, rtp.payload_type)
+
+        # Make the inbound caller-audio path visible on first packet (issue #6:
+        # "caller audio is not logged"). Confirms RTP is actually arriving.
+        if not self._logged_first_packet:
+            self._logged_first_packet = True
+            logger.info(
+                "First inbound RTP packet received from caller",
+                payload_type=rtp.payload_type,
+                payload_bytes=len(rtp.payload),
+                decoded_pcm16_bytes=len(pcm),
+                source=addr,
+            )
+
+        # Put into receive queue (non-blocking)
+        try:
+            self.session.rx_queue.put_nowait(pcm)
+        except asyncio.QueueFull:
+            # Queue full - drop oldest frame to prevent latency buildup
+            try:
+                self.session.rx_queue.get_nowait()
+                self.session.rx_queue.put_nowait(pcm)
+            except asyncio.QueueEmpty:
+                pass
 
     def error_received(self, exc: Exception) -> None:
         """Called when socket error occurs."""
@@ -565,10 +568,11 @@ class RTPSession:
             logger.debug("RTP tasks cancelled (normal shutdown)")
 
         except* Exception as eg:
-            # Unexpected exceptions
+            # Unexpected exceptions: log and propagate so the call is torn down
             logger.error("RTP TaskGroup exceptions", count=len(eg.exceptions), local_port=self.local_port)
             for exc in eg.exceptions:
                 logger.error(f"Exception: {type(exc).__name__}: {exc}", exc_info=exc)
+            raise
 
         finally:
             await self.stop()
@@ -682,15 +686,12 @@ class RTPSession:
         while True:
             try:
                 pcm_data = await self.rx_queue.get()
-                self._frames_received += 1
-                yield pcm_data
             except asyncio.CancelledError:
                 # Task was cancelled - propagate to caller
                 logger.debug("RTP receive_audio iterator cancelled")
                 raise
-            except Exception as e:
-                logger.error("RTP receive_audio error", error=str(e))
-                break
+            self._frames_received += 1
+            yield pcm_data
 
     async def receive_frame(self, timeout: float) -> bytes | None:
         """Receive one PCM16 audio frame, waiting at most timeout seconds.
